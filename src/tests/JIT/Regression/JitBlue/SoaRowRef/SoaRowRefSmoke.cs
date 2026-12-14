@@ -6,11 +6,6 @@ namespace SoaPrototype
     [AttributeUsage(AttributeTargets.Field)]
     internal sealed class SoaAttribute : Attribute;
 
-    [AttributeUsage(AttributeTargets.Method)]
-    internal sealed class ManagedRowRefAttribute : Attribute;
-
-    [AttributeUsage(AttributeTargets.Method)]
-    internal sealed class ManagedRowRefBridgeAttribute : Attribute;
 }
 
 internal struct Ticket
@@ -66,33 +61,26 @@ internal static class SoaRowRefSmoke
             bridgeCallbacks != 1)
             return 13;
 
-        bool expectAos = args.Length != 0 && args[0] == "expect-aos";
         try
         {
-            Rewrite_SoaBridge(flow, flow.Length, out _);
+            CallAcrossFrame([], second: false);
             return 14;
         }
-        catch (PlatformNotSupportedException) when (expectAos)
-        {
-        }
-        catch (IndexOutOfRangeException) when (!expectAos)
+        catch (IndexOutOfRangeException)
         {
         }
         if (bridgeCallbacks != 1)
             return 15;
 
-        if (!expectAos)
+        try
         {
-            try
-            {
-                Rewrite_SoaBridge(null!, 0, out _);
-                return 16;
-            }
-            catch (NullReferenceException)
-            {
-                if (bridgeCallbacks != 1)
-                    return 17;
-            }
+            CallAcrossFrame(null!, second: false);
+            return 16;
+        }
+        catch (NullReferenceException)
+        {
+            if (bridgeCallbacks != 1)
+                return 17;
         }
 
         try
@@ -259,11 +247,10 @@ internal static class SoaRowRefSmoke
         return row.Cost;
     }
 
-    [SoaPrototype.ManagedRowRef]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket Rewrite(ref Ticket row)
     {
-        bridgeCallbacks++;
+        BridgeCheckpoint();
         row.Cost += 13;
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         row.Id += 3;
@@ -282,10 +269,8 @@ internal static class SoaRowRefSmoke
         return ref row;
     }
 
-    [SoaPrototype.ManagedRowRefBridge]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Ticket[] Rewrite_SoaBridge(Ticket[] array, nint index, out nint resultIndex) =>
-        throw new PlatformNotSupportedException();
+    private static void BridgeCheckpoint() => bridgeCallbacks++;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallWithOrdinaryRef(Ticket value, bool twice)
