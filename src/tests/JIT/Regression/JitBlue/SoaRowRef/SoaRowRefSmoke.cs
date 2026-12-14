@@ -254,6 +254,40 @@ internal static class SoaRowRefSmoke
         ordinaryResult.Cost++;
         if (standalone.Cost != replacement.Cost + 6 || add.Calls != 3)
             return 31;
+
+        OrdinaryMutation first = AddThroughDelegate;
+        OrdinaryMutation second = SubtractThroughDelegate;
+        if (CallSoaDelegate(cross, first, second: true) != replacement.Cost + 82 ||
+            CallSoaDelegate(cross, second, second: true) != replacement.Cost + 79 ||
+            CallSoaDelegate(cross, first, second: true) != replacement.Cost + 89 ||
+            cross[1].Cost != replacement.Cost + 89)
+            return 32;
+        try
+        {
+            CallSoaDelegate(cross, null!, second: true);
+            return 35;
+        }
+        catch (NullReferenceException)
+        {
+            if (cross[1].Cost != replacement.Cost + 89)
+                return 36;
+        }
+        if (args.Length == 0)
+        {
+            foreach (OrdinaryMutation rejected in new[] { ordinary, first + second })
+            {
+                try
+                {
+                    CallSoaDelegate(cross, rejected, second: true);
+                    return 33;
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    if (cross[1].Cost != replacement.Cost + 89 || add.Calls != 3)
+                        return 34;
+                }
+            }
+        }
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -548,6 +582,37 @@ internal static class SoaRowRefSmoke
     }
 
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket AddThroughDelegate(ref Ticket row)
+    {
+        row.Cost += 9;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket SubtractThroughDelegate(ref Ticket row)
+    {
+        row.Cost -= 4;
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallSoaDelegate(Ticket[] rows, OrdinaryMutation callback, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref callback(ref row);
+        ObserveFlow();
+        row.Cost++;
+        return row.Cost;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)

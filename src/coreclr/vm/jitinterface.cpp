@@ -4941,11 +4941,19 @@ static bool SoaRefBridgeEnabled()
 #endif
 }
 
+static bool IsSoaRefDelegateDeclaration(MethodDesc* method)
+{
+    LIMITED_METHOD_CONTRACT;
+    return method->GetMethodTable()->IsDelegate() && COMDelegate::IsDelegateInvokeMethod(method);
+}
+
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
 {
     STANDARD_VM_CONTRACT;
     const bool abstractDeclaration = dispatchDeclaration && method->IsAbstract() && method->IsVtableMethod();
-    if (!SoaRefBridgeEnabled() || (!method->IsIL() && !abstractDeclaration) || method->ContainsGenericVariables() ||
+    const bool delegateDeclaration = dispatchDeclaration && IsSoaRefDelegateDeclaration(method);
+    if (!SoaRefBridgeEnabled() || (!method->IsIL() && !abstractDeclaration && !delegateDeclaration) ||
+        method->ContainsGenericVariables() ||
         method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg() ||
         method->IsSynchronized() || method->IsClassConstructor() ||
         (!method->IsStatic() && (method->GetMethodTable()->IsValueType() ||
@@ -4968,7 +4976,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
         return TypeHandle();
 
-    if (!dispatchDeclaration || !method->IsVtableMethod())
+    if (!delegateDeclaration && (!dispatchDeclaration || !method->IsVtableMethod()))
     {
         COR_ILMETHOD* il = method->GetILHeader();
         if (il == nullptr || COR_ILMETHOD_DECODER(il).EHCount() != 0)
@@ -5014,7 +5022,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         return found;
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
-    const bool hasReceiver = !original->IsStatic();
+    const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
     sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0));
@@ -5698,12 +5706,13 @@ void CEEInfo::getCallInfo(
     if ((flags & CORINFO_CALLINFO_SOA_ROW_REF) != 0 &&
         pResult->accessAllowed == CORINFO_ACCESS_ALLOWED && pResult->thisTransform == CORINFO_NO_THIS_TRANSFORM)
     {
-        const bool direct = pResult->kind == CORINFO_CALL;
+        const bool isDelegate = IsSoaRefDelegateDeclaration(pMD);
+        const bool direct = pResult->kind == CORINFO_CALL && !isDelegate;
         MethodDesc* target = direct ? GetMethod(pResult->hMethod) : pMD;
         const bool canDispatch = direct ?
             (GetMethod(callerHandle)->GetMethodTable() == target->GetMethodTable() ||
              (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0) :
-            ((flags & CORINFO_CALLINFO_CALLVIRT) != 0 && target->IsVtableMethod());
+            ((flags & CORINFO_CALLINFO_CALLVIRT) != 0 && (isDelegate || target->IsVtableMethod()));
         if (canDispatch)
         {
             if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct))
@@ -5712,7 +5721,9 @@ void CEEInfo::getCallInfo(
                 *pResult = {};
                 pResult->hMethod = (CORINFO_METHOD_HANDLE)bridge;
                 pResult->methodFlags = CORINFO_FLG_STATIC | CORINFO_FLG_DONT_INLINE | CORINFO_FLG_SOA_ROW_REF_BRIDGE;
-                if (!target->IsStatic())
+                if (isDelegate)
+                    pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_DELEGATE;
+                else if (!target->IsStatic())
                     pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
                 pResult->nullInstanceCheck = needsNullCheck;
                 pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;

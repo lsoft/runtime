@@ -6470,11 +6470,12 @@ bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLA
                       CORINFO_CALLINFO_SECURITYCHECKS | CORINFO_CALLINFO_SOA_ROW_REF | virtualFlag),
                   bridge);
     const bool hasReceiver = (bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
+    const bool isDelegate = (bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0;
     const bool returnsRef = bridge->sig.numArgs == (hasReceiver ? 4u : 3u) && bridge->sig.retType == CORINFO_TYPE_CLASS;
     const bool returnsVoid = bridge->sig.numArgs == (hasReceiver ? 3u : 2u) && bridge->sig.retType == CORINFO_TYPE_VOID;
     if ((bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) == 0 ||
         (bridge->accessAllowed != CORINFO_ACCESS_ALLOWED) ||
-        (bridge->kind != CORINFO_CALL && (!hasReceiver || bridge->kind != CORINFO_VIRTUALCALL_LDVIRTFTN)) ||
+        (bridge->kind != CORINFO_CALL && ((!hasReceiver && !isDelegate) || bridge->kind != CORINFO_VIRTUALCALL_LDVIRTFTN)) ||
         (bridge->sig.callConv != CORINFO_CALLCONV_DEFAULT) || (!returnsRef && !returnsVoid))
         return false;
 
@@ -7545,7 +7546,9 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref managed bridge call"));
                             GenTree* receiver = nullptr;
                             GenTreeCall* call;
-                            if ((bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0)
+                            const bool hasReceiver = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
+                            const bool isDelegate = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0;
+                            if (hasReceiver || isDelegate)
                             {
                                 receiver = impPopStack().val;
                                 if (bridge.kind == CORINFO_VIRTUALCALL_LDVIRTFTN)
@@ -7555,9 +7558,12 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                     receiver = gtNewLclvNode(temp, TYP_REF);
                                     CORINFO_CLASS_HANDLE declaringType = reinterpret_cast<CORINFO_CLASS_HANDLE>(
                                         reinterpret_cast<size_t>(bridge.contextHandle) & ~CORINFO_CONTEXTFLAGS_MASK);
+                                    // Delegate instances of the same type can bind different methods.
+                                    GenTree* lookupType = isDelegate ? gtNewIconNode(CORINFO_SOA_REF_UNCACHED_DELEGATE, TYP_I_IMPL)
+                                                                     : gtNewIconEmbClsHndNode(declaringType);
                                     GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
                                         CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewLclvNode(temp, TYP_REF),
-                                        gtNewIconEmbMethHndNode(bridge.hMethod), gtNewIconEmbClsHndNode(declaringType));
+                                        gtNewIconEmbMethHndNode(bridge.hMethod), lookupType);
                                     unsigned target = lvaGrabTemp(true DEBUGARG("SoA virtual bridge target"));
                                     impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
                                     call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), retType, impCurStmtDI);
@@ -7574,7 +7580,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                     }
                                     call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
                                 }
-                                call->gtArgs.PushBack(this, NewCallArg::Primitive(receiver));
+                                if (hasReceiver)
+                                    call->gtArgs.PushBack(this, NewCallArg::Primitive(receiver));
                             }
                             else
                             {

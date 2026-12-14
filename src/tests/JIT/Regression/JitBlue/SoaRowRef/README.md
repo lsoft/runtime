@@ -14,7 +14,9 @@ The bridge takes one tracked ref local and places the result into a tracked ref 
 
 Virtual and interface calls on supported reference types resolve the actual target through the runtime's virtual function-pointer lookup. They use a separate cache key for the SoA entry. The managed indirect call carries the receiver and logical row in the specialized ABI. An unsupported override fails before its body runs, and ordinary virtual calls and delegate binding still use the ordinary entry.
 
-Arbitrary calls and returns, delegate invocation with a logical row, and other unsupported IL are outside the current slice. Span behavior and sorting follow the base SoA prototype. ReJIT and Edit and Continue for the synthetic entry are outside this prototype: replacing the original method body does not invalidate or regenerate the entry. The existing GC interior-pointer lookup cannot decode rows during managed execution because the lookup can race sweeping. The simpler accessors still use call-site lowering and record the VM inlining dependency for ReJIT.
+A single-cast delegate bound to an open static managed target with the exact row-reference signature can invoke the specialized entry. This path resolves the delegate instance's target without using the type-based virtual cache. Closed, multicast and unmanaged delegates with logical row arguments fail before any target runs.
+
+Other signatures and unsupported IL are outside the current slice. Span behavior and sorting follow the base SoA prototype. ReJIT and Edit and Continue for the synthetic entry are outside this prototype: replacing the original method body does not invalidate or regenerate the entry. The existing GC interior-pointer lookup cannot decode rows during managed execution because the lookup can race sweeping. The simpler accessors still use call-site lowering and record the VM inlining dependency for ReJIT.
 
 ## Managed reference compatibility
 

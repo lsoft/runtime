@@ -782,6 +782,7 @@ enum CorInfoFlag
     CORINFO_FLG_DONT_INLINE           = 0x10000000, // The method should not be inlined
     CORINFO_FLG_DONT_INLINE_CALLER    = 0x20000000, // The method should not be inlined, nor should its callers. It cannot be tail called.
     CORINFO_FLG_SOA_ROW_REF_RECEIVER   = 0x40000000, // specialized SoA bridge has an explicit object receiver
+    CORINFO_FLG_SOA_ROW_REF_DELEGATE   = 0x80000000u,// specialized static bridge requires delegate target resolution
 
     // These are internal flags that can only be on Classes
     CORINFO_FLG_VALUECLASS            = 0x00010000, // is the class a value class
@@ -1458,6 +1459,9 @@ enum CORINFO_CALLINFO_FLAGS
     CORINFO_CALLINFO_LDFTN          = 0x0020,   // Resolving target of LDFTN
     CORINFO_CALLINFO_SOA_ROW_REF     = 0x0040,   // request the opted-in method's specialized companion entry
 };
+
+// Kept in sync with VirtualDispatchHelpers.SoaRowRefUncachedDelegate.
+constexpr unsigned CORINFO_SOA_REF_UNCACHED_DELEGATE = 1;
 
 enum CorInfoIsAccessAllowedResult
 {
