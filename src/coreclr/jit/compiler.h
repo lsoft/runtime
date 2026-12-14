@@ -5861,6 +5861,8 @@ private:
     };
 
     SoaRefLocal* impFindSoaRefLocals();
+    OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
+                                  bool setter, CORINFO_FIELD_INFO* field);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags, bool store);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,

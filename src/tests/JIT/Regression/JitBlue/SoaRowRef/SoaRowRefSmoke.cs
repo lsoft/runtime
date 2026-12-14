@@ -48,6 +48,12 @@ internal static class SoaRowRefSmoke
             flow[0].Cost != initial.Cost + 4 || flow[1].Cost != replacement.Cost + 4)
             return 11;
 
+#if SOA_REF_ACCESSORS
+        if (ForwardThroughAccessors(flow, second: true) != replacement.Cost + 29 ||
+            flow[1].Cost != replacement.Cost + 27 || flow[1].Id != replacement.Id + 200)
+            return 12;
+#endif
+
         WriteTwoFields(rows, 2, 47);
         ReadTwoFields(rows, 2, out long sum);
         if (sum != 94 || rows[2].Id != 47 || rows[2].Cost != 47 || rows[2].Tax != 0)
@@ -144,6 +150,36 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ObserveFlow() => GC.KeepAlive(null);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ForwardThroughAccessors(Ticket[] rows, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        long before = ReadCost(ref row);
+        ref long field = ref CostReference(ref Forward(ref row));
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        Ticket copy = ReadRow(ref Forward(ref Forward(ref row)));
+        copy.Id += 200;
+        copy.Cost = before + 25;
+        WriteRow(ref row, copy);
+        long observed = field;
+        long adjusted = observed - 2;
+        WriteCost(ref Forward(ref row), adjusted);
+        return field + 2;
+    }
+
+    private static long ReadCost(ref Ticket row) => row.Cost;
+    private static ref long CostReference(ref Ticket row) => ref row.Cost;
+    private static ref Ticket Forward(ref Ticket row) => ref row;
+    private static Ticket ReadRow(ref Ticket row) => row;
+    private static void WriteCost(ref Ticket row, long cost) => row.Cost = cost;
+    private static void WriteRow(ref Ticket row, Ticket value) => row = value;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)
