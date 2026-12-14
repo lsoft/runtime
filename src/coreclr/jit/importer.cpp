@@ -6965,6 +6965,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
             const unsigned local = GetSoaRefLocalStore(code, end, &storeSize);
             if (hasByrefLocals && (local < localCount) && lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF))
             {
+                refs[local].storeCount++;
                 if (candidate == nullptr)
                 {
                     refs[local].hasOrdinaryStore = true;
@@ -6998,6 +6999,13 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
             if (end - code < size)
                 return nullptr;
 
+            if (hasByrefLocals && ((opcode == CEE_LDLOCA) || (opcode == CEE_LDLOCA_S)))
+            {
+                const unsigned addressLocal = (opcode == CEE_LDLOCA) ? getU2LittleEndian(code) : *code;
+                if (addressLocal < localCount)
+                    refs[addressLocal].addressTaken = true;
+            }
+
             if (opcode == CEE_SWITCH)
             {
                 const unsigned count = getU4LittleEndian(code);
@@ -7015,7 +7023,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                     const bool bindsLocal = hasByrefLocals && (dest < localCount) &&
                         lvaGetDesc(info.compArgsCount + dest)->TypeIs(TYP_BYREF) &&
                         !lvaGetDesc(info.compArgsCount + dest)->lvPinned;
-                    if (bindsLocal || (scanForPatchpoints && !*hasSoaLdelema))
+                    if (bindsLocal || ((hasByrefLocals || scanForPatchpoints) && !*hasSoaLdelema))
                     {
                         CORINFO_RESOLVED_TOKEN token;
                         impResolveToken(code, &token, CORINFO_TOKENKIND_Class);
@@ -7122,7 +7130,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
         }
         found = true;
     }
-    return found ? refs : nullptr;
+    return found || *hasSoaLdelema || ((info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0) ? refs : nullptr;
 }
 
 // These direct static accessors can be fully lowered at the call site. The
@@ -8044,6 +8052,17 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
             LOC_LD:
                 if ((soaRefs == nullptr) || (lclNum >= info.compMethodInfo->locals.numArgs) || !soaRefs[lclNum].IsLogical())
                 {
+                    if ((soaRefs != nullptr) && (lclNum < info.compMethodInfo->locals.numArgs))
+                    {
+                        SoaRefLocal& ref = soaRefs[lclNum];
+                        if (ref.storeCount == 1 && !ref.addressTaken)
+                        {
+                            if (ref.ordinaryReadBlock == nullptr)
+                                ref.ordinaryReadBlock = block;
+                            ref.readInOtherBlock |= ref.ordinaryReadBlock != block;
+                            ref.firstOrdinaryRead = min(ref.firstOrdinaryRead, opcodeOffs);
+                        }
+                    }
                     impLoadLoc(lclNum, opcodeOffs + sz + 1);
                     break;
                 }
@@ -8413,6 +8432,35 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 assert(lclNum >= 0 && lclNum < 4);
 
             LOC_ST:
+                if ((soaRefs != nullptr) && (lclNum < info.compMethodInfo->locals.numArgs) && !soaRefs[lclNum].IsLogical())
+                {
+                    SoaRefLocal& target = soaRefs[lclNum];
+                    const SoaRefOperand* source = impStackTop().seTypeInfo.GetSoaRefOperand();
+                    // The current block is rebuilt on reimport. A previous ordinary use
+                    // after this sole assignment in this block will be rebuilt as well.
+                    const bool usesCanBeRebuilt = (target.ordinaryReadBlock == nullptr) ||
+                        ((target.ordinaryReadBlock == block) && !target.readInOtherBlock && (opcodeOffs < target.firstOrdinaryRead));
+                    if ((source != nullptr) && (target.storeCount == 1) && !target.addressTaken && usesCanBeRebuilt &&
+                        !lvaGetDesc(info.compArgsCount + lclNum)->lvPinned)
+                    {
+                        CORINFO_SIG_INFO& locals = info.compMethodInfo->locals;
+                        CORINFO_ARG_LIST_HANDLE arg = locals.args;
+                        for (unsigned i = 0; i < lclNum; i++)
+                            arg = info.compCompHnd->getArgNext(arg);
+                        CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&locals, arg);
+                        CORINFO_CLASS_HANDLE pointee;
+                        if ((byref != nullptr) &&
+                            (info.compCompHnd->getChildType(byref, &pointee) == CORINFO_TYPE_VALUECLASS) &&
+                            (pointee == source->elementClass))
+                        {
+                            target.elementClass = pointee;
+                            target.flags = info.compCompHnd->getClassAttribs(pointee);
+                            target.array = lvaGrabTemp(true DEBUGARG("Adopted SoA ref local array"));
+                            target.index = lvaGrabTemp(true DEBUGARG("Adopted SoA ref local index"));
+                            target.raw = lvaGrabTemp(true DEBUGARG("Adopted SoA ref local byref"));
+                        }
+                    }
+                }
                 if ((soaRefs != nullptr) && (lclNum < info.compMethodInfo->locals.numArgs) && soaRefs[lclNum].IsLogical())
                 {
                     const SoaRefLocal& target = soaRefs[lclNum];

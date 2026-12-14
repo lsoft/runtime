@@ -473,6 +473,8 @@ internal static class SoaRowRefSmoke
                 conditional[0].Cost != initial.Cost + (selectArray ? 10 : 0) ||
                 holder.Value.Cost != initial.Cost + (selectArray ? 0 : 10))
                 return 65;
+            if (UseConditionalRefLocal(conditional, holder, selectArray) != initial.Cost + 11)
+                return 68;
             try
             {
                 UseConditionalRef(conditional, holder, true, conditional.Length);
@@ -480,8 +482,8 @@ internal static class SoaRowRefSmoke
             }
             catch (IndexOutOfRangeException)
             {
-                if (conditional[0].Cost != initial.Cost + (selectArray ? 10 : 0) ||
-                    holder.Value.Cost != initial.Cost + (selectArray ? 0 : 10))
+                if (conditional[0].Cost != initial.Cost + (selectArray ? 11 : 0) ||
+                    holder.Value.Cost != initial.Cost + (selectArray ? 0 : 11))
                     return 67;
             }
         }
@@ -645,6 +647,22 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long UseConditionalRefReverse(Ticket[] rows, TicketHolder holder, bool selectArray, int index)
         => ChangeAfterCollection(ref (!selectArray ? ref holder.Value : ref rows[index]));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseConditionalRefLocal(Ticket[] rows, TicketHolder holder, bool selectArray)
+    {
+        ref Ticket row = ref (selectArray ? ref rows[0] : ref holder.Value);
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            row.Cost++;
+        }
+        finally
+        {
+            ObserveFlow();
+        }
+        return row.Cost;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long ChangeAfterCollection(ref Ticket row)

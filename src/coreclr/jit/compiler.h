@@ -5859,6 +5859,11 @@ private:
         bool hasOtherStore = false;
         bool hasOrdinaryStore = false;
         bool hasCapture = false;
+        unsigned storeCount = 0;
+        bool addressTaken = false;
+        BasicBlock* ordinaryReadBlock = nullptr;
+        IL_OFFSET firstOrdinaryRead = BAD_IL_OFFSET;
+        bool readInOtherBlock = false;
 
         bool IsLogical() const { return array != BAD_VAR_NUM; }
         bool IsMixed() const { return raw != BAD_VAR_NUM; }
