@@ -6275,7 +6275,7 @@ GenTree* Compiler::impSoaFieldAddress(unsigned flags, unsigned fieldOffset, unsi
 }
 
 GenTree* Compiler::impSoaFieldAddress(unsigned flags, unsigned fieldOffset, unsigned fieldSize,
-                                     GenTree* array, GenTree* index)
+                                     GenTree* array, GenTree* index, unsigned raw)
 {
     const var_types indexType = genActualType(index);
     unsigned arrayTemp = lvaGrabTemp(true DEBUGARG("SoA field array"));
@@ -6307,7 +6307,27 @@ GenTree* Compiler::impSoaFieldAddress(unsigned flags, unsigned fieldOffset, unsi
         }
         address = gtNewOperNode(GT_ADD, TYP_BYREF, address, offset);
     }
-    return address;
+    if (raw == BAD_VAR_NUM)
+        return address;
+
+    unsigned selected = lvaGrabTemp(true DEBUGARG("Mixed SoA reference field address"));
+    impStoreToTemp(selected, impSelectSoaRefAddress(arrayTemp, address, raw, fieldOffset, true), CHECK_SPILL_ALL);
+    return gtNewLclvNode(selected, TYP_BYREF);
+}
+
+GenTree* Compiler::impSelectSoaRefAddress(unsigned array, GenTree* logical, unsigned raw, unsigned offset, bool checkNull)
+{
+    assert(raw != BAD_VAR_NUM);
+    GenTree* ordinary = gtNewLclvNode(raw, TYP_BYREF);
+    if (offset != 0)
+        ordinary = gtNewOperNode(GT_ADD, TYP_BYREF, ordinary, gtNewIconNode(offset, TYP_I_IMPL));
+    if (checkNull)
+        ordinary = gtNewOperNode(GT_COMMA, TYP_BYREF, gtNewNullCheck(gtNewLclvNode(raw, TYP_BYREF)), ordinary);
+
+    // A successful logical capture always has a non-null array. Keep all
+    // array-dependent calculations inside the logical arm of the expression.
+    GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(array, TYP_REF), gtNewNull());
+    return gtNewQmarkNode(TYP_BYREF, isLogical, gtNewColonNode(TYP_BYREF, logical, ordinary));
 }
 
 // Import a by-value access to a prototype SoA array.
@@ -6322,7 +6342,7 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
 }
 
 GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
-                                    GenTree* array, GenTree* index, GenTree* value)
+                                    GenTree* array, GenTree* index, GenTree* value, unsigned raw)
 {
     const bool store = value != nullptr;
     unsigned arrayTemp = lvaGrabTemp(true DEBUGARG("SoA array"));
@@ -6369,6 +6389,8 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
     unsigned firstAddressTemp = lvaGrabTemp(true DEBUGARG("SoA checked data address"));
     GenTree* checkedAddress = gtNewArrayIndexAddr(gtNewLclvNode(arrayTemp, TYP_REF),
                                                   gtNewLclvNode(indexTemp, indexType), TYP_INT, nullptr);
+    if (raw != BAD_VAR_NUM)
+        checkedAddress = impSelectSoaRefAddress(arrayTemp, checkedAddress, raw, 0, true);
     impStoreToTemp(firstAddressTemp, checkedAddress, CHECK_SPILL_ALL);
 
     for (unsigned prefix = 0; prefix < rowSize;)
@@ -6397,6 +6419,8 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
             GenTree* adjustment = gtNewOperNode(GT_MUL, TYP_I_IMPL, nativeIndex, gtNewIconNode(width - 4, TYP_I_IMPL));
             address = gtNewOperNode(GT_ADD, TYP_BYREF, address, adjustment);
         }
+        if ((raw != BAD_VAR_NUM) && (prefix != 0 || width != 4))
+            address = impSelectSoaRefAddress(arrayTemp, address, raw, prefix, false);
         unsigned segmentTemp = lvaGrabTemp(true DEBUGARG("SoA segment address"));
         impStoreToTemp(segmentTemp, address, CHECK_SPILL_ALL);
 
@@ -6602,8 +6626,8 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 
     const SoaRefOperand* row = impStackTop(rowOffset).seTypeInfo.GetSoaRefOperand();
     const SoaRefOperand* second = hasSecondRef ? impStackTop().seTypeInfo.GetSoaRefOperand() : nullptr;
-    if (row == nullptr || row->elementClass != element ||
-        (hasSecondRef && (second == nullptr || second->elementClass != element)) ||
+    if (row == nullptr || row->elementClass != element || row->raw != BAD_VAR_NUM ||
+        (hasSecondRef && (second == nullptr || second->elementClass != element || second->raw != BAD_VAR_NUM)) ||
         (valueCount != 0 && impStackTop(0).seTypeInfo.GetSoaRefOperand() != nullptr) ||
         (needsReceiver && !impStackTop(rowOffset + 1).val->TypeIs(TYP_REF)))
         return false;
@@ -6626,8 +6650,8 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     return true;
 }
 
-// Discover locals whose every assignment captures a SoA array element. The
-// scratch locals are shared by all IL blocks, including joins and backedges.
+// Discover locals which can capture a SoA array element. The scratch locals
+// are shared by all IL blocks, including joins and backedges.
 Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
 {
     if (compIsForInlining() || opts.IsOSR() || !info.compInitMem || IsAot())
@@ -6666,8 +6690,11 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
             const unsigned local = GetSoaRefLocalStore(code, end, &storeSize);
             if ((local < localCount) && lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF))
             {
-                if ((candidate == nullptr) ||
-                    ((refs[local].elementClass != nullptr) && (refs[local].elementClass != candidate)))
+                if (candidate == nullptr)
+                {
+                    refs[local].hasOrdinaryStore = true;
+                }
+                else if ((refs[local].elementClass != nullptr) && (refs[local].elementClass != candidate))
                 {
                     refs[local].hasOtherStore = true;
                 }
@@ -6760,7 +6787,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
             SoaRefLocal& target = refs[edge->target];
             if (target.hasOtherStore)
                 continue;
-            if (source.hasOtherStore || source.elementClass != target.elementClass)
+            if (source.hasOtherStore || source.hasOrdinaryStore || source.elementClass != target.elementClass)
             {
                 target.hasOtherStore = true;
                 changed = true;
@@ -6799,6 +6826,11 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
         ref.index = lvaGrabTemp(true DEBUGARG("SoA ref local index"));
         lvaGetDesc(ref.array)->lvType = TYP_REF;
         lvaGetDesc(ref.index)->lvType = TYP_I_IMPL;
+        if (ref.hasOrdinaryStore)
+        {
+            ref.raw = lvaGrabTemp(true DEBUGARG("Mixed SoA ref local byref"));
+            lvaGetDesc(ref.raw)->lvType = TYP_BYREF;
+        }
         found = true;
     }
     return found ? refs : nullptr;
@@ -7696,7 +7728,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                 {
                     const SoaRefLocal& ref = *logicalRef;
                     const BYTE* next = codeAddr + sz;
-                    if (returnsSoaRef && (next < codeEndp) && (*next == CEE_RET))
+                    if (returnsSoaRef && !ref.IsMixed() && (next < codeEndp) && (*next == CEE_RET))
                     {
                         impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref bridge return"));
                         GenTree* outIndex = gtNewLclvNode(compMapILargNum(expectedBridgeArgs - 1), TYP_BYREF);
@@ -7746,7 +7778,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                         }
                     }
 
-                    if (useBridge && (bridgeElement == ref.elementClass))
+                    if (useBridge && !ref.IsMixed() && (bridgeElement == ref.elementClass))
                     {
                         const unsigned callSize = static_cast<unsigned>(bridgeCall - next) + 1 + sizeof(mdToken);
                         auto newBridgeCall = [&]() {
@@ -7791,6 +7823,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             impStoreToTemp(outArray, call, CHECK_SPILL_ALL);
                             impStoreToTemp(target.array, gtNewLclvNode(outArray, TYP_REF), CHECK_SPILL_ALL);
                             impStoreToTemp(target.index, gtNewLclvNode(outIndex, TYP_I_IMPL), CHECK_SPILL_ALL);
+                            if (target.IsMixed())
+                                impStoreToTemp(target.raw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
                             sz += callSize + storeSize;
                             break;
                         }
@@ -7836,7 +7870,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                 unsigned size = layout == nullptr ? genTypeSize(type) : layout->GetSize();
                                 GenTree* address = impSoaFieldAddress(
                                     ref.flags, field.offset, size, gtNewLclvNode(ref.array, TYP_REF),
-                                    gtNewLclvNode(ref.index, TYP_I_IMPL));
+                                    gtNewLclvNode(ref.index, TYP_I_IMPL), ref.raw);
                                 GenTree* result = addressOnly ? address
                                     : type == TYP_STRUCT ? gtNewBlkIndir(layout, address) : gtNewIndir(type, address);
                                 impPushOnStack(result, addressOnly ? typeInfo(TYP_BYREF)
@@ -7859,7 +7893,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                 impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref local row read"));
                                 GenTree* value = impSoaArrayAccess(
                                     ref.elementClass, ref.flags, gtNewLclvNode(ref.array, TYP_REF),
-                                    gtNewLclvNode(ref.index, TYP_I_IMPL), nullptr);
+                                    gtNewLclvNode(ref.index, TYP_I_IMPL), nullptr, ref.raw);
                                 impPushOnStack(value, makeTypeInfo(ref.elementClass));
                                 sz += 1 + sizeof(mdToken);
                                 break;
@@ -7893,7 +7927,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                                                                              : soaRefSetterLayout->GetSize();
                                         GenTree* address = impSoaFieldAddress(
                                             ref.flags, callField.offset, size, gtNewLclvNode(ref.array, TYP_REF),
-                                            gtNewLclvNode(ref.index, TYP_I_IMPL));
+                                            gtNewLclvNode(ref.index, TYP_I_IMPL), ref.raw);
                                         impPushOnStack(address, typeInfo(TYP_BYREF));
                                     }
                                     break;
@@ -7927,7 +7961,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                         unsigned size = layout == nullptr ? genTypeSize(type) : layout->GetSize();
                                         GenTree* address = impSoaFieldAddress(
                                             ref.flags, field.offset, size, gtNewLclvNode(ref.array, TYP_REF),
-                                            gtNewLclvNode(ref.index, TYP_I_IMPL));
+                                            gtNewLclvNode(ref.index, TYP_I_IMPL), ref.raw);
                                         unsigned temp = lvaGrabTemp(true DEBUGARG("SoA ref local field store"));
                                         impStoreToTemp(temp, address, CHECK_SPILL_ALL);
                                         impPushOnStack(gtNewLclvNode(temp, TYP_BYREF), typeInfo(TYP_BYREF));
@@ -7945,7 +7979,13 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     unsigned index = lvaGrabTemp(true DEBUGARG("SoA evaluation stack index"));
                     impStoreToTemp(array, gtNewLclvNode(ref.array, TYP_REF), CHECK_SPILL_ALL);
                     impStoreToTemp(index, gtNewLclvNode(ref.index, TYP_I_IMPL), CHECK_SPILL_ALL);
-                    SoaRefOperand* operand = new (this, CMK_ImpStack) SoaRefOperand{ref.elementClass, array, index};
+                    unsigned raw = BAD_VAR_NUM;
+                    if (ref.IsMixed())
+                    {
+                        raw = lvaGrabTemp(true DEBUGARG("Mixed SoA evaluation stack byref"));
+                        impStoreToTemp(raw, gtNewLclvNode(ref.raw, TYP_BYREF), CHECK_SPILL_ALL);
+                    }
+                    SoaRefOperand* operand = new (this, CMK_ImpStack) SoaRefOperand{ref.elementClass, array, index, raw};
                     impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED,
                                                            TYP_BYREF, nullptr),
                                    typeInfo(operand));
@@ -8018,7 +8058,37 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
             LOC_ST:
                 if ((soaRefs != nullptr) && (lclNum < info.compMethodInfo->locals.numArgs) && soaRefs[lclNum].IsLogical())
                 {
-                    BADCODE("Reassignment of a SoA row reference");
+                    const SoaRefLocal& target = soaRefs[lclNum];
+                    const SoaRefOperand* operand = impStackTop().seTypeInfo.GetSoaRefOperand();
+                    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref local reassignment"));
+                    if (operand != nullptr)
+                    {
+                        if ((operand->elementClass != target.elementClass) ||
+                            ((operand->raw != BAD_VAR_NUM) && !target.IsMixed()))
+                            BADCODE("Incompatible reassignment of a SoA row reference");
+
+                        impPopStack(1);
+                        impStoreToTemp(target.array, gtNewLclvNode(operand->array, TYP_REF), CHECK_SPILL_ALL);
+                        impStoreToTemp(target.index, gtNewLclvNode(operand->index, TYP_I_IMPL), CHECK_SPILL_ALL);
+                        if (target.IsMixed())
+                        {
+                            GenTree* raw = operand->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF)
+                                                                     : gtNewLclvNode(operand->raw, TYP_BYREF);
+                            impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
+                        }
+                    }
+                    else
+                    {
+                        if (!target.IsMixed())
+                            BADCODE("Reassignment of a SoA row reference");
+
+                        GenTree* raw = impPopStack().val;
+                        if (!raw->TypeIs(TYP_BYREF))
+                            BADCODE("Invalid ordinary reference assigned to a mixed SoA reference");
+                        impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
+                        impStoreToTemp(target.array, gtNewNull(), CHECK_SPILL_ALL);
+                    }
+                    break;
                 }
                 if (compIsForInlining())
                 {
@@ -8570,6 +8640,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             impAppendTree(gtUnusedValNode(checkedAddress), CHECK_SPILL_ALL, impCurStmtDI);
                             impStoreToTemp(ref.array, gtNewLclvNode(newArray, TYP_REF), CHECK_SPILL_ALL);
                             impStoreToTemp(ref.index, gtNewLclvNode(newIndex, TYP_I_IMPL), CHECK_SPILL_ALL);
+                            if (ref.IsMixed())
+                                impStoreToTemp(ref.raw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
                             sz += consumed;
                             break;
                         }
@@ -10608,7 +10680,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     {
                         impSoaArrayAccess(soaRefStore->elementClass, soaRefStore->flags,
                                           gtNewLclvNode(soaRefStore->array, TYP_REF),
-                                          gtNewLclvNode(soaRefStore->index, TYP_I_IMPL), value);
+                                          gtNewLclvNode(soaRefStore->index, TYP_I_IMPL), value, soaRefStore->raw);
                     }
                     else
                     {
@@ -11266,6 +11338,31 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                 // (and possibly need to spill the tree for the stored value)
                 bool expandAddrInline =
                     (fieldInfo.fieldAccessor == CORINFO_FIELD_INSTANCE) && !fgIsBigOffset(fieldInfo.offset);
+                if ((opcode == CEE_STFLD) && (impStackHeight() >= 2))
+                {
+                    const SoaRefOperand* row = impStackTop(1).seTypeInfo.GetSoaRefOperand();
+                    if (row != nullptr)
+                    {
+                        if (!expandAddrInline || (prefixFlags != 0) ||
+                            (fieldInfo.accessAllowed != CORINFO_ACCESS_ALLOWED) ||
+                            ((fieldInfo.fieldFlags & CORINFO_FLG_FIELD_INITCLASS) != 0) ||
+                            (info.compCompHnd->getFieldClass(resolvedToken.hField) != row->elementClass))
+                        {
+                            impStackTop(1).seTypeInfo = typeInfo(TYP_BYREF);
+                        }
+                        else
+                        {
+                            impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref field store value"));
+                            const unsigned size = (layout == nullptr) ? genTypeSize(lclTyp) : layout->GetSize();
+                            GenTree* address = impSoaFieldAddress(
+                                info.compCompHnd->getClassAttribs(row->elementClass), fieldInfo.offset, size,
+                                gtNewLclvNode(row->array, TYP_REF), gtNewLclvNode(row->index, TYP_I_IMPL), row->raw);
+                            impStackTop(1).val = address;
+                            impStackTop(1).seTypeInfo = typeInfo(TYP_BYREF);
+                            soaStoreToken = codeAddr;
+                        }
+                    }
+                }
                 switch (fieldInfo.fieldAccessor)
                 {
                     case CORINFO_FIELD_INSTANCE:
@@ -12645,7 +12742,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     GenTree* value = impPopStack().val;
                     impPopStack(); // Placeholder for the logical destination.
                     impSoaArrayAccess(soaRefStore->elementClass, soaRefStore->flags, gtNewLclvNode(soaRefStore->array, TYP_REF),
-                                      gtNewLclvNode(soaRefStore->index, TYP_I_IMPL), value);
+                                      gtNewLclvNode(soaRefStore->index, TYP_I_IMPL), value, soaRefStore->raw);
                     soaRefStoreToken = nullptr;
                     break;
                 }
@@ -12660,7 +12757,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     impPopStack(1);
                     const unsigned flags = info.compCompHnd->getClassAttribs(destination->elementClass);
                     impSoaArrayAccess(destination->elementClass, flags, gtNewLclvNode(destination->array, TYP_REF),
-                                      gtNewLclvNode(destination->index, TYP_I_IMPL), value);
+                                      gtNewLclvNode(destination->index, TYP_I_IMPL), value, destination->raw);
                     break;
                 }
 

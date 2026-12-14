@@ -26,6 +26,11 @@ internal struct SmallTicket
     public long Cost;
 }
 
+internal sealed class TicketHolder
+{
+    public Ticket Value;
+}
+
 internal static class CrossTypeSoaRefCalls
 {
     internal static void Mutate(ref Ticket row)
@@ -366,6 +371,20 @@ internal static class SoaRowRefSmoke
         }
 #endif
 
+        foreach (bool selectArray in new[] { false, true })
+        {
+            Ticket[] mixed = [initial];
+            var holder = new TicketHolder { Value = initial };
+            if (!Matches(UseMixed(mixed, holder, selectArray, replacement), initial))
+                return 48;
+            Ticket expected = replacement;
+            expected.Cost += 3;
+            expected.Id++;
+            if (!Matches(mixed[0], selectArray ? expected : initial) ||
+                !Matches(holder.Value, selectArray ? initial : expected))
+                return 49;
+        }
+
         WriteTwoFields(rows, 2, 47);
         ReadTwoFields(rows, 2, out long sum);
         if (sum != 94 || rows[2].Id != 47 || rows[2].Cost != 47 || rows[2].Tax != 0)
@@ -419,6 +438,45 @@ internal static class SoaRowRefSmoke
             return rows[1].Cost == 82 ? 0 : 10;
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket UseMixed(Ticket[] rows, TicketHolder holder, bool selectArray, Ticket replacement)
+    {
+        ref Ticket row = ref holder.Value;
+        if (selectArray)
+        {
+            row = ref rows[0];
+            ObserveFlow();
+        }
+
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        Ticket snapshot = row;
+        ref long cost = ref row.Cost;
+        row = replacement;
+        cost++;
+        try
+        {
+            row = ref rows[rows.Length];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            row.Cost++;
+        }
+        try
+        {
+            TicketHolder missing = null!;
+            row = ref missing.Value;
+        }
+        catch (NullReferenceException)
+        {
+            row.Cost++;
+        }
+        row.Id = NextMixedId(replacement.Id);
+        return snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long NextMixedId(long id) => id + 1;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ObserveAlias(Ticket[] rows, int index, Ticket replacement, out Ticket observed)

@@ -5855,10 +5855,13 @@ private:
         unsigned flags = 0;
         unsigned array = BAD_VAR_NUM;
         unsigned index = BAD_VAR_NUM;
+        unsigned raw = BAD_VAR_NUM;
         bool hasOtherStore = false;
+        bool hasOrdinaryStore = false;
         bool hasCapture = false;
 
         bool IsLogical() const { return array != BAD_VAR_NUM; }
+        bool IsMixed() const { return raw != BAD_VAR_NUM; }
     };
 
     SoaRefLocal* impFindSoaRefLocals();
@@ -5873,10 +5876,11 @@ private:
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags, bool store);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
-                              GenTree* array, GenTree* index, GenTree* value);
+                              GenTree* array, GenTree* index, GenTree* value, unsigned raw = BAD_VAR_NUM);
     GenTree* impSoaFieldAddress(unsigned flags, unsigned fieldOffset, unsigned fieldSize);
     GenTree* impSoaFieldAddress(unsigned flags, unsigned fieldOffset, unsigned fieldSize,
-                               GenTree* array, GenTree* index);
+                               GenTree* array, GenTree* index, unsigned raw = BAD_VAR_NUM);
+    GenTree* impSelectSoaRefAddress(unsigned array, GenTree* logical, unsigned raw, unsigned offset, bool checkNull);
 
     void impReimportMarkBlock(BasicBlock* block);
 
