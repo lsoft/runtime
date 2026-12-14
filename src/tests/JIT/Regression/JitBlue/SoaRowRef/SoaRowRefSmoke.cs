@@ -378,8 +378,9 @@ internal static class SoaRowRefSmoke
             if (!Matches(UseMixed(mixed, holder, selectArray, replacement), initial))
                 return 48;
             Ticket expected = replacement;
-            expected.Cost += 3;
+            expected.Cost += 10;
             expected.Id++;
+            expected.From++;
             if (!Matches(mixed[0], selectArray ? expected : initial) ||
                 !Matches(holder.Value, selectArray ? initial : expected))
                 return 49;
@@ -472,7 +473,25 @@ internal static class SoaRowRefSmoke
             row.Cost++;
         }
         row.Id = NextMixedId(replacement.Id);
+        MutateMixed(ref row);
+        long loadedCost = AddAndReadMixed(ref row, NextMixedId(6));
+        if (loadedCost != replacement.Cost + 10)
+            throw new InvalidOperationException();
         return snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void MutateMixed(ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.From++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long AddAndReadMixed(ref Ticket row, long delta)
+    {
+        row.Cost += delta;
+        return row.Cost;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

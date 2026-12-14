@@ -6626,25 +6626,78 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 
     const SoaRefOperand* row = impStackTop(rowOffset).seTypeInfo.GetSoaRefOperand();
     const SoaRefOperand* second = hasSecondRef ? impStackTop().seTypeInfo.GetSoaRefOperand() : nullptr;
-    if (row == nullptr || row->elementClass != element || row->raw != BAD_VAR_NUM ||
+    if (row == nullptr || row->elementClass != element ||
         (hasSecondRef && (second == nullptr || second->elementClass != element || second->raw != BAD_VAR_NUM)) ||
         (valueCount != 0 && impStackTop(0).seTypeInfo.GetSoaRefOperand() != nullptr) ||
         (needsReceiver && !impStackTop(rowOffset + 1).val->TypeIs(TYP_REF)))
         return false;
 
+    CORINFO_CALL_INFO ordinary{};
+    if (row->raw != BAD_VAR_NUM)
+    {
+        // A mixed argument can use either entry without materializing a row. Start
+        // with direct static calls that need no hidden context or return buffer.
+        if (needsReceiver || hasSecondRef || (*callCode != CEE_CALL) ||
+            varTypeIsStruct(JITtype2varType(bridge.sig.retType)))
+            return false;
+
+        CORINFO_RESOLVED_TOKEN token;
+        impResolveToken(callCode + 1, &token, CORINFO_TOKENKIND_Method);
+        eeGetCallInfo(&token, nullptr, CORINFO_CALLINFO_SECURITYCHECKS, &ordinary);
+        if ((ordinary.kind != CORINFO_CALL) || (ordinary.accessAllowed != CORINFO_ACCESS_ALLOWED) ||
+            ((ordinary.methodFlags & CORINFO_FLG_STATIC) == 0) ||
+            (ordinary.sig.callConv != CORINFO_CALLCONV_DEFAULT) || (ordinary.sig.numArgs != 1 + valueCount) ||
+            (ordinary.sig.retType != bridge.sig.retType) || (ordinary.sig.retTypeClass != bridge.sig.retTypeClass))
+            return false;
+    }
+
     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA evaluation stack call operands"));
     GenTree* value = valueCount != 0 ? impPopStack().val : nullptr;
     impPopStack(hasSecondRef ? 2 : 1); // No physical row pointer is passed to the call.
     GenTree* receiver = needsReceiver ? impPopStack().val : nullptr;
-    GenTreeCall* call =
-        impBuildSoaRefBridgeCall(bridge, row->array, row->index, receiver, value, *callCode == CEE_CALLVIRT, second);
-    if (call->TypeIs(TYP_VOID))
+    if ((row->raw != BAD_VAR_NUM) && (value != nullptr))
     {
-        impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
+        const unsigned temp = lvaGrabTemp(true DEBUGARG("mixed ref ordinary value argument"));
+        const var_types type = genActualType(value);
+        impStoreToTemp(temp, value, CHECK_SPILL_ALL);
+        value = gtNewLclvNode(temp, type);
+    }
+    GenTreeCall* call =
+        impBuildSoaRefBridgeCall(bridge, row->array, row->index, receiver,
+                                 row->raw != BAD_VAR_NUM && value != nullptr ? gtCloneExpr(value) : value,
+                                 *callCode == CEE_CALLVIRT, second);
+    GenTree* result = call;
+    if (row->raw != BAD_VAR_NUM)
+    {
+        const var_types retType = call->TypeGet();
+        GenTreeCall* ordinaryCall = gtNewCallNode(CT_USER_FUNC, ordinary.hMethod, retType, impCurStmtDI);
+        ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->raw, TYP_BYREF)));
+        if (value != nullptr)
+            ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(value));
+
+        GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(row->array, TYP_REF), gtNewNull());
+        GenTreeQmark* selected = gtNewQmarkNode(retType, isLogical, gtNewColonNode(retType, call, ordinaryCall));
+        selected->SetEarlyExpandableQmark();
+        optMethodFlags |= OMF_HAS_EARLY_QMARKS;
+        if (retType != TYP_VOID)
+        {
+            const unsigned temp = lvaGrabTemp(true DEBUGARG("mixed ref call result"));
+            impStoreToTemp(temp, selected, CHECK_SPILL_ALL);
+            result = gtNewLclvNode(temp, retType);
+        }
+        else
+        {
+            result = selected;
+        }
+    }
+    if (result->TypeIs(TYP_VOID))
+    {
+        impAppendTree(result, CHECK_SPILL_ALL, impCurStmtDI);
     }
     else
     {
-        GenTree* result = impFixupCallStructReturn(call, bridge.sig.retTypeClass);
+        if (result == call)
+            result = impFixupCallStructReturn(call, bridge.sig.retTypeClass);
         impPushOnStack(result, makeTypeInfo(bridge.sig.retType, bridge.sig.retTypeClass));
     }
     return true;
