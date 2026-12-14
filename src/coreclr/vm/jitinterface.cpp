@@ -4982,7 +4982,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     if (!delegateDeclaration && (!dispatchDeclaration || !method->IsVtableMethod()))
     {
         COR_ILMETHOD* il = method->GetILHeader();
-        if (il == nullptr || COR_ILMETHOD_DECODER(il).EHCount() != 0)
+        if (il == nullptr)
             return TypeHandle();
     }
 
@@ -7678,7 +7678,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         if (sourceHeader == nullptr)
             ThrowHR(COR_E_INVALIDPROGRAM);
         COR_ILMETHOD_DECODER sourceBody(sourceHeader, source->GetMDImport(), nullptr);
-        if (sourceBody.Code == nullptr || sourceBody.EHCount() != 0)
+        if (sourceBody.Code == nullptr)
             ThrowHR(COR_E_INVALIDPROGRAM);
         scopeHnd = GetScopeHandle(source);
         getMethodInfoILMethodHeaderHelper(&sourceBody, methInfo);
@@ -8610,7 +8610,12 @@ void CEEInfo::getEHinfo(
 
     MethodDesc * ftn          = GetMethod(ftnHnd);
 
-    if (IsDynamicMethodHandle(ftnHnd))
+    if (MethodDesc* source = GetSoaRefStubSource(ftn))
+    {
+        COR_ILMETHOD_DECODER header(source->GetILHeader(), source->GetMDImport(), NULL);
+        getEHinfoHelper(EHnumber, clause, &header);
+    }
+    else if (IsDynamicMethodHandle(ftnHnd))
     {
         GetMethod(ftnHnd)->AsDynamicMethodDesc()->GetResolver()->GetEHInfo(EHnumber, clause);
     }
@@ -13248,13 +13253,24 @@ void CEECodeGenInfo::setEHinfoWorker(
     LOG((LF_EH, LL_INFO1000000, "    ClassToken    : 0x%08x  ->  0x%08x\n",            clause->ClassToken,    pEHClause->ClassToken));
     LOG((LF_EH, LL_INFO1000000, "    FilterOffset  : 0x%08x  ->  0x%08x\n",            clause->FilterOffset,  pEHClause->FilterOffset));
 
-    if (IsDynamicScope(m_MethodInfo.scope) &&
+    MethodDesc* soaSource = GetSoaRefStubSource(m_pMethodBeingCompiled);
+    if ((soaSource != nullptr || IsDynamicScope(m_MethodInfo.scope)) &&
         ((pEHClause->Flags & (COR_ILEXCEPTION_CLAUSE_FILTER | COR_ILEXCEPTION_CLAUSE_FINALLY | COR_ILEXCEPTION_CLAUSE_FAULT)) == 0) &&
         (clause->ClassToken != mdTokenNil))
     {
-        ResolvedToken resolved{};
-        GetDynamicResolver(m_MethodInfo.scope)->ResolveToken(clause->ClassToken, &resolved);
-        pEHClause->TypeHandle = (void*)resolved.TypeHandle.AsPtr();
+        TypeHandle catchType;
+        if (soaSource != nullptr)
+        {
+            SigTypeContext context(soaSource);
+            catchType = ClassLoader::LoadTypeDefOrRefOrSpecThrowing(soaSource->GetModule(), clause->ClassToken, &context);
+        }
+        else
+        {
+            ResolvedToken resolved{};
+            GetDynamicResolver(m_MethodInfo.scope)->ResolveToken(clause->ClassToken, &resolved);
+            catchType = resolved.TypeHandle;
+        }
+        pEHClause->TypeHandle = catchType.AsPtr();
         SetHasCachedTypeHandle(pEHClause);
         LOG((LF_EH, LL_INFO1000000, "  CachedTypeHandle: 0x%08x  ->  %p\n",        clause->ClassToken,    pEHClause->TypeHandle));
     }
@@ -13293,7 +13309,12 @@ void CEECodeGenInfo::getEHinfo(
     pMD = pMD->GetOrdinaryVariantIfAsyncVersion();
 
     COR_ILMETHOD* pILHeader;
-    if (pMD->IsDynamicMethod())
+    if (MethodDesc* source = GetSoaRefStubSource(pMD))
+    {
+        COR_ILMETHOD_DECODER header(source->GetILHeader(), source->GetMDImport(), NULL);
+        getEHinfoHelper(EHnumber, clause, &header);
+    }
+    else if (pMD->IsDynamicMethod())
     {
         pMD->AsDynamicMethodDesc()->GetResolver()->GetEHInfo(EHnumber, clause);
     }

@@ -6500,7 +6500,7 @@ bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLA
 // scratch locals are shared by all IL blocks, including joins and backedges.
 Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
 {
-    if (compIsForInlining() || opts.IsOSR() || compHndBBtabCount != 0 || !info.compInitMem || IsAot())
+    if (compIsForInlining() || opts.IsOSR() || !info.compInitMem || IsAot())
         return nullptr;
 
     const unsigned localCount = info.compMethodInfo->locals.numArgs;
@@ -7624,7 +7624,9 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             unsigned outIndex = lvaGrabTemp(true DEBUGARG("SoA ref bridge result index"));
                             impStoreToTemp(outIndex, gtNewZeroConNode(TYP_I_IMPL), CHECK_SPILL_ALL);
                             call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclVarAddrNode(outIndex, TYP_BYREF)));
-                            impStoreToTemp(target.array, call, CHECK_SPILL_ALL);
+                            unsigned outArray = lvaGrabTemp(true DEBUGARG("SoA ref bridge result array"));
+                            impStoreToTemp(outArray, call, CHECK_SPILL_ALL);
+                            impStoreToTemp(target.array, gtNewLclvNode(outArray, TYP_REF), CHECK_SPILL_ALL);
                             impStoreToTemp(target.index, gtNewLclvNode(outIndex, TYP_I_IMPL), CHECK_SPILL_ALL);
                             sz += callSize + storeSize;
                             break;
@@ -8387,13 +8389,17 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref local creation"));
                             GenTree* index = impPopStack().val;
                             GenTree* array = impPopStack().val;
-                            impStoreToTemp(ref.array, array, CHECK_SPILL_ALL);
-                            impStoreToTemp(ref.index, impImplicitIorI4Cast(index, TYP_I_IMPL), CHECK_SPILL_ALL);
+                            unsigned newArray = lvaGrabTemp(true DEBUGARG("SoA ref capture array"));
+                            unsigned newIndex = lvaGrabTemp(true DEBUGARG("SoA ref capture index"));
+                            impStoreToTemp(newArray, array, CHECK_SPILL_ALL);
+                            impStoreToTemp(newIndex, impImplicitIorI4Cast(index, TYP_I_IMPL), CHECK_SPILL_ALL);
 
                             GenTree* checkedAddress = gtNewArrayIndexAddr(
-                                gtNewLclvNode(ref.array, TYP_REF), gtNewLclvNode(ref.index, TYP_I_IMPL),
+                                gtNewLclvNode(newArray, TYP_REF), gtNewLclvNode(newIndex, TYP_I_IMPL),
                                 TYP_INT, nullptr);
                             impAppendTree(gtUnusedValNode(checkedAddress), CHECK_SPILL_ALL, impCurStmtDI);
+                            impStoreToTemp(ref.array, gtNewLclvNode(newArray, TYP_REF), CHECK_SPILL_ALL);
+                            impStoreToTemp(ref.index, gtNewLclvNode(newIndex, TYP_I_IMPL), CHECK_SPILL_ALL);
                             sz += consumed;
                             break;
                         }

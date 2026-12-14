@@ -105,6 +105,8 @@ internal static class SoaRowRefSmoke
     private static int captures;
     private static int bridgeCallbacks;
     private static Ticket[] bridgeOtherRows = null;
+    private static int ehFinallyCalls;
+    private static bool throwFromFinally = false;
 
     public static int Main(string[] args)
     {
@@ -294,6 +296,16 @@ internal static class SoaRowRefSmoke
         if (!CallWithValueResults(valueRows, second: true, replacement) ||
             valueRows[1].Cost != replacement.Cost + 8 || valueRows[1].Id != replacement.Id)
             return 37;
+
+        var ehRows = new Ticket[2];
+        ehRows[0] = initial;
+        ehRows[1] = replacement;
+        var invalidTarget = new Ticket[1];
+        throwFromFinally = true;
+        if (CallWithHandlers(ehRows, invalidTarget) != replacement.Cost + 8 ||
+            ehRows[1].Cost != replacement.Cost + 8 || ehRows[1].Id != replacement.Id + 3 ||
+            ehRows[0].Cost != initial.Cost || invalidTarget[0].Cost != 0 || ehFinallyCalls != 2)
+            return 38;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -648,6 +660,70 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long ReadScalar(ref Ticket row) => row.Cost + row.Id;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithHandlers(Ticket[] rows, Ticket[] invalidTarget)
+    {
+        ref Ticket row = ref rows[1];
+        ObserveFlow();
+        try
+        {
+            row = ref invalidTarget[invalidTarget.Length];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            row.Cost++;
+        }
+
+        row = ref ThroughHandlers(ref row);
+        try
+        {
+            row = ref ThrowingFinally(ref row);
+        }
+        catch (InvalidOperationException)
+        {
+            row.Cost += 5;
+        }
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ThroughHandlers(ref Ticket row)
+    {
+        try
+        {
+            ThrowFormat();
+        }
+        catch (FormatException)
+        {
+            row.Cost += 2;
+        }
+        finally
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            ehFinallyCalls++;
+        }
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ThrowingFinally(ref Ticket row)
+    {
+        try
+        {
+            row.Id += 3;
+        }
+        finally
+        {
+            ehFinallyCalls++;
+            if (throwFromFinally)
+                throw new InvalidOperationException();
+        }
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowFormat() => throw new FormatException();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)
