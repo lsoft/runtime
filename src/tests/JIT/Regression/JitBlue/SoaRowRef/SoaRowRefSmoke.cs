@@ -446,6 +446,18 @@ internal static class SoaRowRefSmoke
                         s_mixedReturnHolder.Value.Cost != returned.Cost + 1 ||
                         s_mixedReturnRows[0].Cost != returned.Cost + 1)
                         return 53;
+                    foreach (bool returnArray in new[] { false, true })
+                    {
+                        s_mixedReturnRows[0] = initial;
+                        s_mixedReturnHolder.Value = initial;
+                        if (!UseStackMixedResult(mixed, returnArray, replacement, initial))
+                            return 58;
+                        Ticket stackExpected = replacement;
+                        stackExpected.Cost += 3;
+                        if (!Matches(s_mixedReturnRows[0], returnArray ? stackExpected : initial) ||
+                            !Matches(s_mixedReturnHolder.Value, returnArray ? initial : stackExpected))
+                            return 59;
+                    }
                 }
             }
 #endif
@@ -654,6 +666,25 @@ internal static class SoaRowRefSmoke
         Swap(ref result, ref result);
         result.Cost++;
         return result.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool UseStackMixedResult(Ticket[] rows, bool returnArray, Ticket replacement, Ticket expected)
+    {
+        ref Ticket source = ref rows[0];
+        if (source.Id == 0)
+        {
+            source = ref rows[1];
+            ObserveFlow();
+        }
+        long cost = SelectMixedReturn(ref source, returnArray).Cost;
+        Ticket snapshot = SelectMixedReturn(ref source, returnArray);
+        SelectMixedReturn(ref source, returnArray) = replacement;
+        long incremented = AddAndReadMixed(ref SelectMixedReturn(ref source, returnArray), 2);
+        ref Ticket result = ref SelectMixedReturn(ref source, returnArray);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+        return result.Cost == incremented + 1 && cost == expected.Cost && Matches(snapshot, expected);
     }
 #endif
 

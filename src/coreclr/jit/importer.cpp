@@ -6648,6 +6648,79 @@ void Compiler::impRequireLogicalSoaRef(unsigned array)
     impAppendTree(check, CHECK_SPILL_ALL, impCurStmtDI);
 }
 
+SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, GenTreeCall* call,
+                                         CORINFO_CLASS_HANDLE element, unsigned sourceArray, unsigned sourceRaw,
+                                         const CORINFO_CALL_INFO* ordinary, GenTree* ordinaryValue)
+{
+    const unsigned resultIndex = lvaGrabTemp(true DEBUGARG("SoA ref bridge result index"));
+    impStoreToTemp(resultIndex, gtNewZeroConNode(TYP_I_IMPL), CHECK_SPILL_ALL);
+    call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclVarAddrNode(resultIndex, TYP_BYREF)));
+
+    unsigned rawSlot = BAD_VAR_NUM;
+    if ((bridge.sig.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0)
+    {
+        CORINFO_SIG_INFO sig = bridge.sig;
+        CORINFO_ARG_LIST_HANDLE arg = sig.args;
+        for (unsigned i = 1; i < sig.numArgs; i++)
+            arg = info.compCompHnd->getArgNext(arg);
+        CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&sig, arg);
+        CORINFO_CLASS_HANDLE slotClass = nullptr;
+        if ((byref == nullptr) || (info.compCompHnd->getChildType(byref, &slotClass) != CORINFO_TYPE_VALUECLASS))
+            BADCODE("Invalid mixed SoA ref result signature");
+        ClassLayout* layout = typGetObjLayout(slotClass);
+        if ((layout->GetSize() != TARGET_POINTER_SIZE) || (layout->GetGCPtrType(0) != TYP_BYREF))
+            BADCODE("Invalid mixed SoA ref result layout");
+
+        rawSlot = lvaGrabTemp(true DEBUGARG("Mixed SoA ref result slot"));
+        lvaSetStruct(rawSlot, slotClass, false);
+        GenTree* address = gtNewLclVarAddrNode(rawSlot, TYP_BYREF);
+        impAppendTree(gtNewStoreIndNode(TYP_BYREF, address, gtNewZeroConNode(TYP_BYREF), GTF_IND_TGT_NOT_HEAP),
+                      CHECK_SPILL_ALL, impCurStmtDI);
+        call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclVarAddrNode(rawSlot, TYP_BYREF)));
+    }
+
+    const unsigned resultArray = lvaGrabTemp(true DEBUGARG("SoA ref bridge result array"));
+    unsigned resultRaw = BAD_VAR_NUM;
+    if (ordinary != nullptr)
+    {
+        // Both entries write scratch results. A throwing call cannot change the caller's alias.
+        impStoreToTemp(resultArray, gtNewNull(), CHECK_SPILL_ALL);
+        GenTreeCall* ordinaryCall = gtNewCallNode(CT_USER_FUNC, ordinary->hMethod, TYP_BYREF, impCurStmtDI);
+        ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(sourceRaw, TYP_BYREF)));
+        if (ordinaryValue != nullptr)
+            ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(ordinaryValue));
+        GenTree* ordinaryStore;
+        if (rawSlot != BAD_VAR_NUM)
+        {
+            GenTree* address = gtNewLclVarAddrNode(rawSlot, TYP_BYREF);
+            ordinaryStore = gtNewStoreIndNode(TYP_BYREF, address, ordinaryCall, GTF_IND_TGT_NOT_HEAP);
+        }
+        else
+        {
+            resultRaw = lvaGrabTemp(true DEBUGARG("Mixed ref call ordinary result"));
+            impStoreToTemp(resultRaw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
+            ordinaryStore = gtNewStoreLclVarNode(resultRaw, ordinaryCall);
+        }
+        GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(sourceArray, TYP_REF), gtNewNull());
+        GenTree* logicalStore = gtNewStoreLclVarNode(resultArray, call);
+        GenTreeQmark* selected = gtNewQmarkNode(TYP_VOID, isLogical,
+                                                gtNewColonNode(TYP_VOID, logicalStore, ordinaryStore));
+        selected->SetEarlyExpandableQmark();
+        optMethodFlags |= OMF_HAS_EARLY_QMARKS;
+        impAppendTree(selected, CHECK_SPILL_ALL, impCurStmtDI);
+    }
+    else
+    {
+        impStoreToTemp(resultArray, call, CHECK_SPILL_ALL);
+    }
+    if (rawSlot != BAD_VAR_NUM)
+    {
+        resultRaw = lvaGrabTemp(true DEBUGARG("Mixed SoA ref result byref"));
+        impStoreToTemp(resultRaw, gtNewLclFldNode(rawSlot, TYP_BYREF, 0), CHECK_SPILL_ALL);
+    }
+    return {element, resultArray, resultIndex, resultRaw};
+}
+
 bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 {
     const unsigned depth = impStackHeight();
@@ -6657,8 +6730,9 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 
     CORINFO_CLASS_HANDLE element;
     CORINFO_CALL_INFO bridge;
-    if (!impGetSoaRefBridge(callCode, end, &element, &bridge) || SoaBridgeReturnsRef(bridge))
+    if (!impGetSoaRefBridge(callCode, end, &element, &bridge))
         return false;
+    const bool returnsRef = SoaBridgeReturnsRef(bridge);
 
     const unsigned valueCount = (bridge.sig.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0 ? 1 : 0;
     const bool hasSecondRef = (bridge.sig.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0;
@@ -6681,6 +6755,13 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     CORINFO_CALL_INFO ordinary{};
     const bool useOrdinary = (row != nullptr) && (row->raw != BAD_VAR_NUM) &&
                              impGetMixedSoaOrdinaryCall(callCode, bridge, &ordinary);
+    if (returnsRef)
+    {
+        CORINFO_CALL_INFO mixedBridge;
+        CORINFO_CLASS_HANDLE mixedElement;
+        if (impGetSoaRefBridge(callCode, end, &mixedElement, &mixedBridge, true) && (mixedElement == element))
+            bridge = mixedBridge;
+    }
     const bool needsMixedArgs = hasSecondRef && ((row == nullptr) || (second == nullptr) ||
                                                (row->raw != BAD_VAR_NUM) || (second->raw != BAD_VAR_NUM));
     bool mixedArgs = false;
@@ -6732,6 +6813,14 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
         impBuildSoaRefBridgeCall(bridge, row->array, row->index, receiver,
                                  useOrdinary && value != nullptr ? gtCloneExpr(value) : value,
                                  *callCode == CEE_CALLVIRT, second, row->raw);
+    if (returnsRef)
+    {
+        SoaRefOperand* result = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
+            bridge, call, element, row->array, row->raw, useOrdinary ? &ordinary : nullptr, value));
+        impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
+                       typeInfo(result));
+        return true;
+    }
     GenTree* result = call;
     if (useOrdinary)
     {
@@ -7972,92 +8061,26 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             (!useOrdinary || soaRefs[local].IsMixed()))
                         {
                             const SoaRefLocal& target = soaRefs[local];
-                            CORINFO_CLASS_HANDLE rawResultClass = nullptr;
                             if (target.IsMixed())
                             {
                                 CORINFO_CALL_INFO mixedBridge;
                                 CORINFO_CLASS_HANDLE mixedElement;
                                 if (impGetSoaRefBridge(bridgeCall, codeEndp, &mixedElement, &mixedBridge, true) &&
                                     (mixedElement == bridgeElement))
-                                {
-                                    CORINFO_ARG_LIST_HANDLE arg = mixedBridge.sig.args;
-                                    for (unsigned i = 1; i < mixedBridge.sig.numArgs; i++)
-                                        arg = info.compCompHnd->getArgNext(arg);
-                                    CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&mixedBridge.sig, arg);
-                                    if ((byref == nullptr) ||
-                                        (info.compCompHnd->getChildType(byref, &rawResultClass) != CORINFO_TYPE_VALUECLASS))
-                                        BADCODE("Invalid mixed SoA ref result signature");
-                                    ClassLayout* layout = typGetObjLayout(rawResultClass);
-                                    if (layout->GetSize() != TARGET_POINTER_SIZE || layout->GetGCPtrType(0) != TYP_BYREF)
-                                        BADCODE("Invalid mixed SoA ref result layout");
                                     bridge = mixedBridge;
-                                }
                             }
                             GenTreeCall* call = newBridgeCall(useOrdinary);
-                            unsigned outIndex = lvaGrabTemp(true DEBUGARG("SoA ref bridge result index"));
-                            impStoreToTemp(outIndex, gtNewZeroConNode(TYP_I_IMPL), CHECK_SPILL_ALL);
-                            call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclVarAddrNode(outIndex, TYP_BYREF)));
-                            unsigned outArray = lvaGrabTemp(true DEBUGARG("SoA ref bridge result array"));
-                            unsigned rawResult = BAD_VAR_NUM;
-                            if (rawResultClass != nullptr)
-                            {
-                                rawResult = lvaGrabTemp(true DEBUGARG("Mixed SoA ref result slot"));
-                                lvaSetStruct(rawResult, rawResultClass, false);
-                                GenTree* address = gtNewLclVarAddrNode(rawResult, TYP_BYREF);
-                                impAppendTree(gtNewStoreIndNode(TYP_BYREF, address, gtNewZeroConNode(TYP_BYREF),
-                                                                GTF_IND_TGT_NOT_HEAP), CHECK_SPILL_ALL, impCurStmtDI);
-                                call->gtArgs.PushBack(this,
-                                    NewCallArg::Primitive(gtNewLclVarAddrNode(rawResult, TYP_BYREF)));
-                            }
-                            unsigned outRaw = BAD_VAR_NUM;
-                            if (useOrdinary)
-                            {
-                                // Both entries write scratch results, so the destination stays intact on exceptions.
-                                impStoreToTemp(outArray, gtNewNull(), CHECK_SPILL_ALL);
-                                GenTreeCall* ordinaryCall = gtNewCallNode(CT_USER_FUNC, ordinary.hMethod, TYP_BYREF,
-                                                                          impCurStmtDI);
-                                ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(ref.raw, TYP_BYREF)));
-                                if (valueLocal != BAD_VAR_NUM)
-                                {
-                                    ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(
-                                        gtNewLclvNode(valueLocal, lvaGetDesc(valueLocal)->TypeGet())));
-                                }
-                                GenTree* ordinaryStore;
-                                if (rawResult != BAD_VAR_NUM)
-                                {
-                                    GenTree* address = gtNewLclVarAddrNode(rawResult, TYP_BYREF);
-                                    ordinaryStore = gtNewStoreIndNode(TYP_BYREF, address, ordinaryCall, GTF_IND_TGT_NOT_HEAP);
-                                }
-                                else
-                                {
-                                    outRaw = lvaGrabTemp(true DEBUGARG("Mixed ref call ordinary result"));
-                                    impStoreToTemp(outRaw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
-                                    ordinaryStore = gtNewStoreLclVarNode(outRaw, ordinaryCall);
-                                }
-                                GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(ref.array, TYP_REF),
-                                                                    gtNewNull());
-                                GenTree* logicalStore = gtNewStoreLclVarNode(outArray, call);
-                                GenTreeQmark* selected = gtNewQmarkNode(TYP_VOID, isLogical,
-                                    gtNewColonNode(TYP_VOID, logicalStore, ordinaryStore));
-                                selected->SetEarlyExpandableQmark();
-                                optMethodFlags |= OMF_HAS_EARLY_QMARKS;
-                                impAppendTree(selected, CHECK_SPILL_ALL, impCurStmtDI);
-                            }
-                            else
-                            {
-                                impStoreToTemp(outArray, call, CHECK_SPILL_ALL);
-                            }
-                            impStoreToTemp(target.array, gtNewLclvNode(outArray, TYP_REF), CHECK_SPILL_ALL);
-                            impStoreToTemp(target.index, gtNewLclvNode(outIndex, TYP_I_IMPL), CHECK_SPILL_ALL);
+                            GenTree* ordinaryValue = useOrdinary && valueLocal != BAD_VAR_NUM
+                                ? gtNewLclvNode(valueLocal, lvaGetDesc(valueLocal)->TypeGet()) : nullptr;
+                            SoaRefOperand result = impFinishSoaRefCall(
+                                bridge, call, bridgeElement, ref.array, ref.raw, useOrdinary ? &ordinary : nullptr,
+                                ordinaryValue);
+                            impStoreToTemp(target.array, gtNewLclvNode(result.array, TYP_REF), CHECK_SPILL_ALL);
+                            impStoreToTemp(target.index, gtNewLclvNode(result.index, TYP_I_IMPL), CHECK_SPILL_ALL);
                             if (target.IsMixed())
-                            {
-                                GenTree* raw = gtNewZeroConNode(TYP_BYREF);
-                                if (rawResult != BAD_VAR_NUM)
-                                    raw = gtNewLclFldNode(rawResult, TYP_BYREF, 0);
-                                else if (outRaw != BAD_VAR_NUM)
-                                    raw = gtNewLclvNode(outRaw, TYP_BYREF);
-                                impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
-                            }
+                                impStoreToTemp(target.raw, result.raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF)
+                                                                                   : gtNewLclvNode(result.raw, TYP_BYREF),
+                                               CHECK_SPILL_ALL);
                             sz += callSize + storeSize;
                             break;
                         }
@@ -11266,10 +11289,13 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                 GenTreeFlags indirFlags = impPrefixFlagsToIndirFlags(prefixFlags);
                 int          aflags     = isLoadAddress ? CORINFO_ACCESS_ADDRESS : CORINFO_ACCESS_GET;
                 GenTree*     obj        = nullptr;
+                const SoaRefOperand* row = nullptr;
 
                 if ((opcode == CEE_LDFLD) || (opcode == CEE_LDFLDA))
                 {
-                    obj = impPopStack().val;
+                    StackEntry instance = impPopStack();
+                    obj = instance.val;
+                    row = instance.seTypeInfo.GetSoaRefOperand();
 
                     if (impIsThis(obj))
                     {
@@ -11278,6 +11304,25 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                 }
 
                 eeGetFieldInfo(&resolvedToken, (CORINFO_ACCESS_FLAGS)aflags, &fieldInfo);
+                if ((row != nullptr) && (prefixFlags == 0) &&
+                    (fieldInfo.fieldAccessor == CORINFO_FIELD_INSTANCE) &&
+                    (fieldInfo.accessAllowed == CORINFO_ACCESS_ALLOWED) &&
+                    ((fieldInfo.fieldFlags & CORINFO_FLG_FIELD_INITCLASS) == 0) &&
+                    (info.compCompHnd->getFieldClass(resolvedToken.hField) == row->elementClass))
+                {
+                    ClassLayout* layout;
+                    const var_types type = TypeHandleToVarType(fieldInfo.fieldType, fieldInfo.structType, &layout);
+                    const unsigned size = layout == nullptr ? genTypeSize(type) : layout->GetSize();
+                    GenTree* address = impSoaFieldAddress(
+                        info.compCompHnd->getClassAttribs(row->elementClass), fieldInfo.offset, size,
+                        gtNewLclvNode(row->array, TYP_REF), gtNewLclvNode(row->index, TYP_I_IMPL), row->raw);
+                    if (isLoadAddress)
+                        impPushOnStack(address, typeInfo(TYP_BYREF));
+                    else
+                        impPushOnStack(gtNewLoadValueNode(type, layout, address, GTF_IND_NONFAULTING),
+                                       makeTypeInfo(fieldInfo.fieldType, fieldInfo.structType));
+                    break;
+                }
 
                 // Note we avoid resolving the normalized (struct) type just yet; we may not need it (for ld[s]flda).
                 lclTyp = JITtype2varType(fieldInfo.fieldType);
@@ -13083,6 +13128,18 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                 JITDUMP(" %08X", resolvedToken.token);
 
             OBJ:
+                if (const SoaRefOperand* row = impStackTop().seTypeInfo.GetSoaRefOperand())
+                {
+                    if ((row->elementClass == resolvedToken.hClass) && (prefixFlags == 0))
+                    {
+                        impPopStack(1);
+                        const unsigned flags = info.compCompHnd->getClassAttribs(row->elementClass);
+                        GenTree* value = impSoaArrayAccess(row->elementClass, flags, gtNewLclvNode(row->array, TYP_REF),
+                                                          gtNewLclvNode(row->index, TYP_I_IMPL), nullptr, row->raw);
+                        impPushOnStack(value, makeTypeInfo(row->elementClass));
+                        break;
+                    }
+                }
                 ClassLayout* layout;
                 lclTyp   = TypeHandleToVarType(resolvedToken.hClass, &layout);
                 tiRetVal = makeTypeInfo(resolvedToken.hClass);

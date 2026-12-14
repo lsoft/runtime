@@ -5872,6 +5872,9 @@ private:
     GenTreeCall* impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge, unsigned array, unsigned index,
                                           GenTree* receiver, GenTree* value, bool isCallvirt,
                                           const SoaRefOperand* second = nullptr, unsigned raw = BAD_VAR_NUM);
+    SoaRefOperand impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, GenTreeCall* call, CORINFO_CLASS_HANDLE element,
+                                     unsigned sourceArray, unsigned sourceRaw, const CORINFO_CALL_INFO* ordinary,
+                                     GenTree* ordinaryValue);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
