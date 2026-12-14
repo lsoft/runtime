@@ -20,6 +20,18 @@ internal struct Ticket
     public decimal Tax;
 }
 
+internal static class CrossTypeSoaRefCalls
+{
+    internal static void Mutate(ref Ticket row)
+    {
+        row.Cost += 17;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Id += 4;
+    }
+
+    internal static ref Ticket Forward(ref Ticket row) => ref row;
+}
+
 internal static class SoaRowRefSmoke
 {
     private static int captures;
@@ -102,6 +114,12 @@ internal static class SoaRowRefSmoke
 
         if (CallWithOrdinaryRef(initial, twice: true) != initial.Cost + 26)
             return 19;
+
+        var cross = new Ticket[2];
+        cross[1] = replacement;
+        if (CallAcrossTypes(cross, second: true) != replacement.Cost + 18 ||
+            cross[1].Cost != replacement.Cost + 18 || cross[1].Id != replacement.Id + 4)
+            return 20;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -287,6 +305,23 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallAcrossTypes(Ticket[] rows, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        CrossTypeSoaRefCalls.Mutate(ref row);
+        row = ref CrossTypeSoaRefCalls.Forward(ref row);
+        ObserveFlow();
+        row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)
     {
         ref Ticket row = ref rows[index];
@@ -314,9 +349,9 @@ internal static class SoaRowRefSmoke
     {
         ref Ticket row = ref rows[index];
         GC.KeepAlive(row.Id);
-        Mutate(ref row);
+        Mutate(ref row, 1);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Mutate(ref Ticket row) => row.Cost++;
+    private static void Mutate(ref Ticket row, long delta) => row.Cost += delta;
 }

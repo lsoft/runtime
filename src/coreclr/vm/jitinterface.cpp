@@ -4935,11 +4935,11 @@ static bool SoaRefBridgeEnabled()
 #endif
 }
 
-static TypeHandle GetSoaRefEntryElement(MethodDesc* method)
+static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr)
 {
     STANDARD_VM_CONTRACT;
     if (!SoaRefBridgeEnabled() || !method->IsIL() || !method->IsStatic() || method->HasClassOrMethodInstantiation() ||
-        !IsMdPrivate(method->GetAttrs()) || !method->IsNotInline() || method->IsSynchronized() ||
+        method->IsSynchronized() || method->IsClassConstructor() ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
 
@@ -4947,12 +4947,14 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method)
     if (sig.NumFixedArgs() != 1 || sig.IsVarArg())
         return TypeHandle();
 
-    TypeHandle refResult = sig.GetRetTypeHandleThrowing();
+    TypeHandle result = sig.GetRetTypeHandleThrowing();
     sig.NextArg();
-    if (!refResult.IsByRef() || sig.GetLastTypeHandleThrowing() != refResult)
+    TypeHandle argument = sig.GetLastTypeHandleThrowing();
+    const bool isRefResult = result.IsByRef();
+    if (!argument.IsByRef() || (isRefResult ? result != argument : !sig.IsReturnTypeVoid()))
         return TypeHandle();
 
-    TypeHandle element = refResult.GetTypeParam();
+    TypeHandle element = argument.GetTypeParam();
     if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
         return TypeHandle();
 
@@ -4960,6 +4962,8 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method)
     if (il == nullptr || COR_ILMETHOD_DECODER(il).EHCount() != 0)
         return TypeHandle();
 
+    if (returnsRef != nullptr)
+        *returnsRef = isRefResult;
     return element;
 }
 
@@ -4975,7 +4979,8 @@ static MethodDesc* GetSoaRefStubSource(MethodDesc* method)
 static MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original)
 {
     STANDARD_VM_CONTRACT;
-    TypeHandle element = GetSoaRefEntryElement(original);
+    bool returnsRef;
+    TypeHandle element = GetSoaRefEntryElement(original, &returnsRef);
     if (element.IsNull())
         return nullptr;
 
@@ -4997,14 +5002,24 @@ static MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original)
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sig.AppendData(3);
-    sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-    sig.AppendPointer(array.AsPtr());
+    sig.AppendData(returnsRef ? 3 : 2);
+    if (returnsRef)
+    {
+        sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+        sig.AppendPointer(array.AsPtr());
+    }
+    else
+    {
+        sig.AppendElementType(ELEMENT_TYPE_VOID);
+    }
     sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
     sig.AppendPointer(array.AsPtr());
     sig.AppendElementType(ELEMENT_TYPE_I);
-    sig.AppendElementType(ELEMENT_TYPE_BYREF);
-    sig.AppendElementType(ELEMENT_TYPE_I);
+    if (returnsRef)
+    {
+        sig.AppendElementType(ELEMENT_TYPE_BYREF);
+        sig.AppendElementType(ELEMENT_TYPE_I);
+    }
 
     DWORD size;
     const void* temporarySig = sig.GetSignature(&size);
@@ -5662,7 +5677,8 @@ void CEEInfo::getCallInfo(
 
     if ((flags & CORINFO_CALLINFO_SOA_ROW_REF) != 0 &&
         pResult->accessAllowed == CORINFO_ACCESS_ALLOWED && pResult->kind == CORINFO_CALL &&
-        GetMethod(callerHandle)->GetMethodTable() == pMD->GetMethodTable())
+        (GetMethod(callerHandle)->GetMethodTable() == pMD->GetMethodTable() ||
+         (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0))
     {
         if (MethodDesc* bridge = GetOrCreateSoaRefBridge(pMD))
         {
