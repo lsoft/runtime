@@ -20,7 +20,9 @@ The same evaluation-stack path can pass two consecutive logical references to th
 
 A direct static call with one mixed local and a void, scalar, or object-reference result selects the ordinary or specialized entry according to the local?s active representation. Both entries receive the live alias. An ordinary argument is evaluated once before dispatch. The smoke test exercises both entries at the same call sites, including compacting GC inside a noinline callee.
 
-Logical operands cannot flow across basic-block boundaries on the evaluation stack. Arbitrary argument positions, additional logical references, mixed ref returns, calls with two mixed refs, and logical references stored in ref fields remain outside the prototype. OSR is off for methods using the prototype. ReadyToRun falls back to AoS.
+Direct static ref returns with a named destination use the same entry selection. The ordinary entry returns a raw managed byref. The specialized entry returns the array and index. Scratch locals hold the result until the chosen call succeeds. Both entries can return an alias to a different location, and throwing calls preserve the caller?s previous reference. A specialized entry that attempts to return an ordinary byref rejects that path at runtime.
+
+Logical operands cannot flow across basic-block boundaries on the evaluation stack. Arbitrary argument positions, additional logical references, cross-representation results within a single entry, calls with two mixed refs, and logical references stored in ref fields remain outside the prototype. OSR is off for methods using the prototype. ReadyToRun falls back to AoS.
 
 Virtual and interface calls on supported reference types resolve the actual target through the runtime's virtual function-pointer lookup. They use a separate cache key for the SoA entry. The managed indirect call carries the receiver and logical row in the specialized ABI. An unsupported override fails before its body runs, and ordinary virtual calls and delegate binding still use the ordinary entry.
 
