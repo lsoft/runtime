@@ -5864,7 +5864,7 @@ private:
         bool IsMixed() const { return raw != BAD_VAR_NUM; }
     };
 
-    SoaRefLocal* impFindSoaRefLocals();
+    SoaRefLocal* impFindSoaRefLocals(bool* hasSoaLdelema);
     bool impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE* element,
                             CORINFO_CALL_INFO* bridge, bool mixedResult = false, bool mixedArgs = false);
     bool impGetMixedSoaOrdinaryCall(const BYTE* call, const CORINFO_CALL_INFO& bridge, CORINFO_CALL_INFO* ordinary);
@@ -5881,7 +5881,7 @@ private:
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
-    void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs);
+    void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags, bool store);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
                               GenTree* array, GenTree* index, GenTree* value, unsigned raw = BAD_VAR_NUM);
@@ -5903,7 +5903,8 @@ private:
 
     var_types impGetByRefResultType(genTreeOps oper, bool fUnsigned, GenTree** pOp1, GenTree** pOp2);
 
-    void impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs);
+    using SoaSpillMap = JitHashTable<unsigned, JitSmallPrimitiveKeyFuncs<unsigned>, SoaRefOperand*>;
+    void impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs, SoaSpillMap& soaSpills, bool hasSoaLdelema);
 
     // Assumes that "block" is a basic block that completes with a non-empty stack. We will assign the values
     // on the stack to local variables (the "spill temp" variables). The successor blocks will assume that

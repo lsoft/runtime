@@ -1705,7 +1705,7 @@ bool Compiler::impSpillStackEntry(unsigned level,
     typeInfo& entryType = stackState.esStack[level].seTypeInfo;
     if (entryType.GetSoaRefOperand() != nullptr)
     {
-        // The two pieces are already in stable temporaries. Materialize the
+        // The reference components are already in stable temporaries. Materialize the
         // rejection tree only when a consumer requires an ordinary stack slot.
         if (tnum == BAD_VAR_NUM)
             return true;
@@ -6914,19 +6914,30 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 
 // Discover locals which can capture a SoA array element. The scratch locals
 // are shared by all IL blocks, including joins and backedges.
-Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
+Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
 {
-    if (compIsForInlining() || opts.IsOSR() || !info.compInitMem || IsAot())
+    if (compIsForInlining() || opts.IsOSR() || IsAot())
         return nullptr;
 
     const unsigned localCount = info.compMethodInfo->locals.numArgs;
     bool hasByrefLocals = false;
     for (unsigned local = 0; local < localCount; local++)
-        hasByrefLocals |= lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF);
-    if (!hasByrefLocals)
+        hasByrefLocals |= info.compInitMem && lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF);
+    bool scanForPatchpoints = false;
+#ifdef FEATURE_ON_STACK_REPLACEMENT
+    bool canAddOSRPatchpoints = compHasBackwardJump;
+#ifdef DEBUG
+    canAddOSRPatchpoints |= (JitConfig.JitOffsetOnStackReplacement() >= 0) ||
+                            (JitConfig.JitRandomOnStackReplacement() > 0);
+#endif
+    scanForPatchpoints = opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER0) &&
+        ((canAddOSRPatchpoints && JitConfig.TC_OnStackReplacement() > 0) || JitConfig.TC_PartialCompilation() > 0) &&
+        (memchr(info.compCode, CEE_LDELEMA, info.compILCodeSize) != nullptr);
+#endif
+    if (!hasByrefLocals && !scanForPatchpoints)
         return nullptr;
 
-    SoaRefLocal* refs = new (this, CMK_ImpStack) SoaRefLocal[localCount];
+    SoaRefLocal* refs = hasByrefLocals ? new (this, CMK_ImpStack) SoaRefLocal[localCount] : nullptr;
     struct Dependency
     {
         unsigned source;
@@ -6952,7 +6963,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
         {
             unsigned storeSize = 0;
             const unsigned local = GetSoaRefLocalStore(code, end, &storeSize);
-            if ((local < localCount) && lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF))
+            if (hasByrefLocals && (local < localCount) && lvaGetDesc(info.compArgsCount + local)->TypeIs(TYP_BYREF))
             {
                 if (candidate == nullptr)
                 {
@@ -7001,16 +7012,22 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
                 {
                     unsigned followingSize = 0;
                     const unsigned dest = GetSoaRefLocalStore(code + size, end, &followingSize);
-                    if ((dest < localCount) && lvaGetDesc(info.compArgsCount + dest)->TypeIs(TYP_BYREF) &&
-                        !lvaGetDesc(info.compArgsCount + dest)->lvPinned)
+                    const bool bindsLocal = hasByrefLocals && (dest < localCount) &&
+                        lvaGetDesc(info.compArgsCount + dest)->TypeIs(TYP_BYREF) &&
+                        !lvaGetDesc(info.compArgsCount + dest)->lvPinned;
+                    if (bindsLocal || (scanForPatchpoints && !*hasSoaLdelema))
                     {
                         CORINFO_RESOLVED_TOKEN token;
                         impResolveToken(code, &token, CORINFO_TOKENKIND_Class);
                         if ((info.compCompHnd->getClassAttribs(token.hClass) & CORINFO_FLG_SOA_PROTOTYPE) != 0)
-                            candidate = token.hClass;
+                        {
+                            *hasSoaLdelema = true;
+                            if (bindsLocal)
+                                candidate = token.hClass;
+                        }
                     }
                 }
-                if (((opcode == CEE_CALL) || (opcode == CEE_CALLVIRT)) && (previousLoad.size != 0))
+                if (hasByrefLocals && ((opcode == CEE_CALL) || (opcode == CEE_CALLVIRT)) && (previousLoad.size != 0))
                 {
                     unsigned followingSize = 0;
                     const unsigned dest = GetSoaRefLocalStore(code + size, end, &followingSize);
@@ -7041,6 +7058,9 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
             previousLoad = currentLoad;
         }
     }
+
+    if (!hasByrefLocals)
+        return nullptr;
 
     // A bridge result can become a row reference only if the call itself
     // can receive a logical reference, including the ref-reassignment case.
@@ -7212,7 +7232,7 @@ OPCODE Compiler::impMatchSoaRefAccessor(const BYTE* call, const BYTE* end,
                ? recordAccessor(operation) : CEE_NOP;
 }
 
-void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
+void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema)
 {
 #define _impResolveToken(kind) impResolveToken(codeAddr, &resolvedToken, kind)
 
@@ -7278,6 +7298,23 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
 
     impBeginTreeList();
 
+    // Spill-clique locals are assigned on every incoming edge. Snapshot them at
+    // block entry so rewrites at a backedge cannot clobber another stack operand.
+    for (unsigned level = 0; level < stackState.esStackDepth; level++)
+    {
+        StackEntry& entry = stackState.esStack[level];
+        if (const SoaRefOperand* source = entry.seTypeInfo.GetSoaRefOperand())
+        {
+            const unsigned array = lvaGrabTemp(true DEBUGARG("Incoming SoA stack array"));
+            const unsigned index = lvaGrabTemp(true DEBUGARG("Incoming SoA stack index"));
+            const unsigned raw = lvaGrabTemp(true DEBUGARG("Incoming SoA stack byref"));
+            impStoreToTemp(array, gtNewLclvNode(source->array, TYP_REF), CHECK_SPILL_NONE);
+            impStoreToTemp(index, gtNewLclvNode(source->index, TYP_I_IMPL), CHECK_SPILL_NONE);
+            impStoreToTemp(raw, gtNewLclvNode(source->raw, TYP_BYREF), CHECK_SPILL_NONE);
+            entry.seTypeInfo = typeInfo(new (this, CMK_ImpStack) SoaRefOperand{source->elementClass, array, index, raw});
+        }
+    }
+
     // Validate the coordinates in every logical argument before importing the original body.
     if (isSoaBridge && (block->bbCodeOffs == 0))
     {
@@ -7304,9 +7341,10 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
 #ifdef FEATURE_ON_STACK_REPLACEMENT
 
     bool enableOSR =
-        (soaRefs == nullptr) && !isSoaBridge && !opts.compDbgCode &&
+        (soaRefs == nullptr) && !hasSoaLdelema && !isSoaBridge && !opts.compDbgCode &&
         opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER0) && (JitConfig.TC_OnStackReplacement() > 0);
     bool enablePartialCompilation =
+        !hasSoaLdelema && (soaRefs == nullptr) && !isSoaBridge &&
         opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER0) && (JitConfig.TC_PartialCompilation() > 0);
 
 #ifdef DEBUG
@@ -9095,6 +9133,23 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                         return;
                     }
                     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ldelema operands"));
+                    if ((prefixFlags == 0) && !opts.IsOSR())
+                    {
+                        GenTree* index = impPopStack().val;
+                        GenTree* array = impPopStack().val;
+                        unsigned arrayTemp = lvaGrabTemp(true DEBUGARG("SoA stack ref array"));
+                        unsigned indexTemp = lvaGrabTemp(true DEBUGARG("SoA stack ref index"));
+                        impStoreToTemp(arrayTemp, array, CHECK_SPILL_ALL);
+                        impStoreToTemp(indexTemp, impImplicitIorI4Cast(index, TYP_I_IMPL), CHECK_SPILL_ALL);
+                        GenTree* checkedAddress = gtNewArrayIndexAddr(gtNewLclvNode(arrayTemp, TYP_REF),
+                            gtNewLclvNode(indexTemp, TYP_I_IMPL), TYP_INT, nullptr);
+                        impAppendTree(gtUnusedValNode(checkedAddress), CHECK_SPILL_ALL, impCurStmtDI);
+                        SoaRefOperand* row = new (this, CMK_ImpStack)
+                            SoaRefOperand{ldelemClsHnd, arrayTemp, indexTemp, BAD_VAR_NUM};
+                        impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
+                                       typeInfo(row));
+                        break;
+                    }
                     impPopStack(2);
                     op1 = gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr);
                     impPushOnStack(op1, tiRetVal);
@@ -14445,7 +14500,7 @@ void Compiler::impVerifyEHBlock(BasicBlock* block)
 // Import the instructions for the given basic block.  Perform
 // verification, throwing an exception on failure.  Push any successor blocks that are enabled for the first
 // time, or whose verification pre-state is changed.
-void Compiler::impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs)
+void Compiler::impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs, SoaSpillMap& soaSpills, bool hasSoaLdelema)
 {
     // BBF_INTERNAL blocks only exist during importation due to EH canonicalization. We need to
     // handle them specially. In particular, there is no IL to import for them, but we do need
@@ -14485,8 +14540,22 @@ void Compiler::impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs)
         impVerifyEHBlock(block);
     }
 
+    if (block->bbStkTempsIn != NO_BASE_TMP)
+    {
+        for (unsigned level = 0; level < stackState.esStackDepth; level++)
+        {
+            SoaRefOperand* operand;
+            if (soaSpills.Lookup(block->bbStkTempsIn + level, &operand))
+            {
+                StackEntry& entry = stackState.esStack[level];
+                entry.seTypeInfo = typeInfo(operand);
+                entry.val = gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr);
+            }
+        }
+    }
+
     // Now walk the code and import the IL into GenTrees.
-    impImportBlockCode(block, soaRefs);
+    impImportBlockCode(block, soaRefs, hasSoaLdelema);
 
     if (compDonotInline())
     {
@@ -14494,15 +14563,6 @@ void Compiler::impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs)
     }
 
     assert(!compDonotInline());
-
-    // Logical stack references are currently confined to one imported block.
-    // A transition spills the rejection tree under the ordinary byref type.
-    for (unsigned level = 0; level < stackState.esStackDepth; level++)
-    {
-        typeInfo& entryType = stackState.esStack[level].seTypeInfo;
-        if (entryType.GetSoaRefOperand() != nullptr)
-            entryType = typeInfo(TYP_BYREF);
-    }
 
     markImport = false;
 
@@ -14613,7 +14673,37 @@ SPILLSTACK:
         JITDUMP("\nSpilling stack entries into temps\n");
         for (unsigned level = 0, tempNum = baseTmp; level < stackState.esStackDepth; level++, tempNum++)
         {
-            GenTree* tree = stackState.esStack[level].val;
+            StackEntry& entry = stackState.esStack[level];
+            const SoaRefOperand* source = entry.seTypeInfo.GetSoaRefOperand();
+            SoaRefOperand* target = nullptr;
+            if (!soaSpills.Lookup(tempNum, &target) && (source != nullptr))
+            {
+                unsigned array = lvaGrabTemp(true DEBUGARG("SoA stack clique array"));
+                unsigned index = lvaGrabTemp(true DEBUGARG("SoA stack clique index"));
+                target = new (this, CMK_ImpStack) SoaRefOperand{source->elementClass, array, index, tempNum};
+                soaSpills.Set(tempNum, target);
+                // A predecessor imported as an ordinary byref must also clear the array
+                // on its edge. Reimport the clique as for a change of spill-slot type.
+                reimportSpillClique = true;
+            }
+            if (target != nullptr)
+            {
+                if ((source != nullptr) && (source->elementClass != target->elementClass))
+                    BADCODE("Conflicting SoA types in evaluation stack slot");
+                if ((source == nullptr) && !entry.val->TypeIs(TYP_BYREF))
+                    BADCODE("A SoA reference can only merge with a managed byref");
+                impStoreToTemp(target->array, source == nullptr ? static_cast<GenTree*>(gtNewNull())
+                                                               : gtNewLclvNode(source->array, TYP_REF), level);
+                impStoreToTemp(target->index, source == nullptr ? gtNewZeroConNode(TYP_I_IMPL)
+                                                               : gtNewLclvNode(source->index, TYP_I_IMPL), level);
+                if (source != nullptr)
+                {
+                    entry.val = source->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF)
+                                                          : gtNewLclvNode(source->raw, TYP_BYREF);
+                    entry.seTypeInfo = typeInfo(TYP_BYREF);
+                }
+            }
+            GenTree* tree = entry.val;
 
             // VC generates code where it pushes a byref from one branch, and an int (ldc.i4 0) from
             // the other. This should merge to a byref in unverifiable code.
@@ -15381,7 +15471,9 @@ void Compiler::impImport()
         fgEntryBBExtraRefs++;
     }
 
-    SoaRefLocal* soaRefs = impFindSoaRefLocals();
+    bool hasSoaLdelema = false;
+    SoaRefLocal* soaRefs = impFindSoaRefLocals(&hasSoaLdelema);
+    SoaSpillMap soaSpills(getAllocator(CMK_ImpStack));
 
     /* Import blocks in the worker-list until there are no more */
 
@@ -15407,7 +15499,7 @@ void Compiler::impImport()
         impPendingFree = dsc;
 
         /* Now import the block */
-        impImportBlock(dsc->pdBB, soaRefs);
+        impImportBlock(dsc->pdBB, soaRefs, soaSpills, hasSoaLdelema);
 
         if (compDonotInline())
         {

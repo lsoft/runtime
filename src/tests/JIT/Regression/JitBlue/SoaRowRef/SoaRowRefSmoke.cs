@@ -466,6 +466,27 @@ internal static class SoaRowRefSmoke
 #if SOA_REF_ACCESSORS
         foreach (bool selectArray in new[] { false, true })
         {
+            Ticket[] conditional = [initial];
+            var holder = new TicketHolder { Value = initial };
+            if (UseConditionalRef(conditional, holder, selectArray, selectArray ? 0 : 10) != initial.Cost + 5 ||
+                UseConditionalRefReverse(conditional, holder, selectArray, selectArray ? 0 : 10) != initial.Cost + 10 ||
+                conditional[0].Cost != initial.Cost + (selectArray ? 10 : 0) ||
+                holder.Value.Cost != initial.Cost + (selectArray ? 0 : 10))
+                return 65;
+            try
+            {
+                UseConditionalRef(conditional, holder, true, conditional.Length);
+                return 66;
+            }
+            catch (IndexOutOfRangeException)
+            {
+                if (conditional[0].Cost != initial.Cost + (selectArray ? 10 : 0) ||
+                    holder.Value.Cost != initial.Cost + (selectArray ? 0 : 10))
+                    return 67;
+            }
+        }
+        foreach (bool selectArray in new[] { false, true })
+        {
             foreach (bool useInterface in new[] { false, true })
             {
                 Ticket[] mixed = [initial];
@@ -617,6 +638,22 @@ internal static class SoaRowRefSmoke
     private static long NextMixedId(long id) => id + 1;
 
 #if SOA_REF_ACCESSORS
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseConditionalRef(Ticket[] rows, TicketHolder holder, bool selectArray, int index)
+        => ChangeAfterCollection(ref (selectArray ? ref rows[index] : ref holder.Value));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseConditionalRefReverse(Ticket[] rows, TicketHolder holder, bool selectArray, int index)
+        => ChangeAfterCollection(ref (!selectArray ? ref holder.Value : ref rows[index]));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ChangeAfterCollection(ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += 5;
+        return row.Cost;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long UseMixedVirtual(Ticket[] rows, TicketHolder holder, bool selectArray,
                                         PolymorphicRowRef receiver, bool useInterface)
