@@ -406,6 +406,11 @@ internal static class SoaRowRefSmoke
                     if (UsePureInputMixedResult(mixed, holder, true) != returned.Cost ||
                         UsePureInputMixedResult(mixed, holder, false) != initial.Cost)
                         return 52;
+                    if (UseFreshMixedResult(mixed, false) != returned.Cost + 1 ||
+                        UseFreshMixedResult(mixed, true) != returned.Cost + 1 ||
+                        s_mixedReturnHolder.Value.Cost != returned.Cost + 1 ||
+                        s_mixedReturnRows[0].Cost != returned.Cost + 1)
+                        return 53;
                 }
             }
 #endif
@@ -590,6 +595,37 @@ internal static class SoaRowRefSmoke
             result = ref SelectMixedReturn(ref source, returnArray);
             ObserveFlow();
         }
+        return result.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseFreshMixedResult(Ticket[] rows, bool returnArray)
+    {
+        ref Ticket source = ref rows[0];
+        if (source.Id == 0)
+        {
+            source = ref rows[1];
+            ObserveFlow();
+        }
+        ref Ticket result = ref SelectMixedReturn(ref source, returnArray);
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+        finally
+        {
+            ObserveFlow();
+        }
+        try
+        {
+            Swap(ref result, ref result);
+            if (!returnArray)
+                return -1;
+        }
+        catch (PlatformNotSupportedException) when (!returnArray)
+        {
+        }
+        result.Cost++;
         return result.Cost;
     }
 #endif
