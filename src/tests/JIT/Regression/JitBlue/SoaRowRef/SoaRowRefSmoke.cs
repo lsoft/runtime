@@ -1,0 +1,149 @@
+using System;
+using System.Runtime.CompilerServices;
+
+namespace SoaPrototype
+{
+    [AttributeUsage(AttributeTargets.Field)]
+    internal sealed class SoaAttribute : Attribute;
+}
+
+internal struct Ticket
+{
+    public long Id;
+    public DateTime Date;
+    public int From;
+    public int To;
+    [SoaPrototype.Soa]
+    public long Cost;
+    [SoaPrototype.Soa]
+    public decimal Tax;
+}
+
+internal static class SoaRowRefSmoke
+{
+    private static int captures;
+
+    public static int Main(string[] args)
+    {
+        var initial = new Ticket { Id = 2, Date = new DateTime(2025, 1, 13), From = 3, To = 8, Cost = 11, Tax = 0.25m };
+        var replacement = new Ticket { Id = 37, Date = new DateTime(2025, 2, 20), From = 7, To = 19, Cost = 23, Tax = 0.75m };
+        var rows = new Ticket[3];
+        rows[1] = initial;
+        ObserveAlias(rows, 1, replacement, out Ticket observed);
+        Ticket changed = rows[1];
+        if (observed.Id != 37 || observed.Date != replacement.Date || observed.From != 7 || observed.To != 19 ||
+            observed.Cost != 23 || observed.Tax != 0.75m || changed.Id != 55 || changed.Cost != 82 ||
+            changed.Date != replacement.Date || changed.From != 7 || changed.To != 19 || changed.Tax != 0.75m ||
+            rows[0].Cost != 0 || rows[2].Cost != 0)
+            return 1;
+
+        if (captures != 1)
+            return 2;
+
+        WriteTwoFields(rows, 2, 47);
+        ReadTwoFields(rows, 2, out long sum);
+        if (sum != 94 || rows[2].Id != 47 || rows[2].Cost != 47 || rows[2].Tax != 0)
+            return 11;
+
+        try
+        {
+            ObserveAlias(rows, 3, replacement, out _);
+            return 3;
+        }
+        catch (IndexOutOfRangeException)
+        {
+            if (captures != 1)
+                return 4;
+        }
+
+        try
+        {
+            ObserveAlias(null!, 0, replacement, out _);
+            return 5;
+        }
+        catch (NullReferenceException)
+        {
+            if (captures != 1)
+                return 6;
+        }
+
+        if (args.Length != 0 && args[0] == "expect-aos")
+        {
+            ReturnRef(rows, 1).Cost = 100;
+            PassRef(rows, 1);
+            return rows[1].Cost == 101 ? 0 : 7;
+        }
+
+        try
+        {
+            ReturnRef(rows, 1).Cost = 100;
+            return 8;
+        }
+        catch (PlatformNotSupportedException)
+        {
+        }
+
+        try
+        {
+            PassRef(rows, 1);
+            return 9;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            return rows[1].Cost == 82 ? 0 : 10;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ObserveAlias(Ticket[] rows, int index, Ticket replacement, out Ticket observed)
+    {
+        ref Ticket row = ref rows[index];
+        Capture();
+        rows[index] = replacement;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        observed = row;
+        ref long cost = ref row.Cost;
+        cost = 71;
+        replacement.Cost = cost + 11;
+        row = replacement;
+        long id = 55;
+        row.Id = id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Capture() => captures++;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteTwoFields(Ticket[] rows, int index, long value)
+    {
+        ref Ticket row = ref rows[index];
+        row.Id = value;
+        row.Cost = value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReadTwoFields(Ticket[] rows, int index, out long sum)
+    {
+        ref Ticket row = ref rows[index];
+        sum = row.Id + row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ReturnRef(Ticket[] rows, int index)
+    {
+        ref Ticket row = ref rows[index];
+        GC.KeepAlive(row.Id);
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PassRef(Ticket[] rows, int index)
+    {
+        ref Ticket row = ref rows[index];
+        GC.KeepAlive(row.Id);
+        Mutate(ref row);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Mutate(ref Ticket row) => row.Cost++;
+}
