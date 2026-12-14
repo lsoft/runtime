@@ -1064,6 +1064,7 @@ enum CorInfoSigInfoFlags
     CORINFO_SIGFLAG_FAT_CALL               = 0x08,
     CORINFO_SIGFLAG_SOA_REF_RESULT         = 0x10,
     CORINFO_SIGFLAG_SOA_VALUE_ARG          = 0x20,
+    CORINFO_SIGFLAG_SOA_SECOND_REF_ARG     = 0x40,
 };
 
 struct CORINFO_SIG_INST

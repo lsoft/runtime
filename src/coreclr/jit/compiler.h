@@ -5865,7 +5865,8 @@ private:
     bool impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE* element,
                             CORINFO_CALL_INFO* bridge);
     GenTreeCall* impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge, unsigned array, unsigned index,
-                                          GenTree* receiver, GenTree* value, bool isCallvirt);
+                                          GenTree* receiver, GenTree* value, bool isCallvirt,
+                                          const SoaRefOperand* second = nullptr);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);

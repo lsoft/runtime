@@ -4960,7 +4960,12 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
     if (sig.GetRetTypeHandleThrowing().IsByRef())
         signature->flags |= CORINFO_SIGFLAG_SOA_REF_RESULT;
     if (sig.NumFixedArgs() == 2)
-        signature->flags |= CORINFO_SIGFLAG_SOA_VALUE_ARG;
+    {
+        sig.NextArg();
+        sig.NextArg();
+        signature->flags |= sig.GetLastTypeHandleThrowing().IsByRef() ? CORINFO_SIGFLAG_SOA_SECOND_REF_ARG
+                                                                    : CORINFO_SIGFLAG_SOA_VALUE_ARG;
+    }
 }
 
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
@@ -4993,7 +4998,8 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     if (sig.NumFixedArgs() == 2)
     {
         sig.NextArg();
-        if (!IsSoaRefValueArg(sig.GetLastTypeHandleThrowing()))
+        TypeHandle extra = sig.GetLastTypeHandleThrowing();
+        if (extra.IsByRef() ? extra != argument : !IsSoaRefValueArg(extra))
             return TypeHandle();
     }
 
@@ -5049,10 +5055,18 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
     MetaSig sourceSig(original);
-    const bool hasValueArg = sourceSig.NumFixedArgs() == 2;
+    TypeHandle extraArg;
+    if (sourceSig.NumFixedArgs() == 2)
+    {
+        sourceSig.NextArg();
+        sourceSig.NextArg();
+        extraArg = sourceSig.GetLastTypeHandleThrowing();
+    }
+    const bool hasSecondRef = !extraArg.IsNull() && extraArg.IsByRef();
+    const unsigned physicalExtraArgs = extraArg.IsNull() ? 0 : (hasSecondRef ? 2 : 1);
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0) + (hasValueArg ? 1 : 0));
+    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0) + physicalExtraArgs);
     if (returnsRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
@@ -5078,12 +5092,16 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
     sig.AppendPointer(array.AsPtr());
     sig.AppendElementType(ELEMENT_TYPE_I);
-    if (hasValueArg)
+    if (hasSecondRef)
     {
-        sourceSig.NextArg();
-        sourceSig.NextArg();
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-        sig.AppendPointer(sourceSig.GetLastTypeHandleThrowing().AsPtr());
+        sig.AppendPointer(array.AsPtr());
+        sig.AppendElementType(ELEMENT_TYPE_I);
+    }
+    else if (!extraArg.IsNull())
+    {
+        sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+        sig.AppendPointer(extraArg.AsPtr());
     }
     if (returnsRef)
     {

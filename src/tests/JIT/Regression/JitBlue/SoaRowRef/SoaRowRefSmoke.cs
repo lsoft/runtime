@@ -108,6 +108,7 @@ internal static class SoaRowRefSmoke
     private static int ehFinallyCalls;
     private static bool throwFromFinally = false;
     private static int computedArgumentCalls;
+    private static int swaps;
 
     public static int Main(string[] args)
     {
@@ -320,6 +321,49 @@ internal static class SoaRowRefSmoke
             argumentRows[0].Cost != initial.Cost || argumentRows[1].Id != replacement.Id + 4 ||
             computedArgumentCalls != 2)
             return 40;
+
+        var left = new Ticket[2];
+        var right = new Ticket[2];
+        left[0] = initial;
+        left[1] = replacement;
+        right[0] = replacement;
+        right[1] = initial;
+        if (CallWithTwoRefs(left, 0, right, 0, reselect: false) != initial.Cost + replacement.Cost ||
+            !Matches(left[0], replacement) || !Matches(right[0], initial) || swaps != 1)
+            return 41;
+
+        left[1] = initial;
+        if (CallWithTwoRefs(left, 0, left, 1, reselect: false) != initial.Cost + replacement.Cost ||
+            !Matches(left[0], initial) || !Matches(left[1], replacement) || swaps != 2)
+            return 42;
+
+        if (CallWithTwoRefs(left, 0, left, 0, reselect: true) != 2 * replacement.Cost ||
+            !Matches(left[1], replacement) || swaps != 3)
+            return 43;
+
+        try
+        {
+            CallWithTwoRefs(left, 0, right, right.Length, reselect: false);
+            return 44;
+        }
+        catch (IndexOutOfRangeException)
+        {
+            if (!Matches(left[0], initial) || !Matches(right[0], initial) || swaps != 3)
+                return 45;
+        }
+        if (args.Length == 0)
+        {
+            try
+            {
+                CallWithMixedRefs(left, replacement, second: false);
+                return 46;
+            }
+            catch (PlatformNotSupportedException)
+            {
+                if (!Matches(left[0], initial) || swaps != 3)
+                    return 47;
+            }
+        }
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -799,6 +843,50 @@ internal static class SoaRowRefSmoke
         if (fail)
             throw new FormatException();
         return rows[1].Id + 5;
+    }
+
+    private static bool Matches(Ticket actual, Ticket expected) =>
+        actual.Id == expected.Id && actual.Date == expected.Date && actual.From == expected.From &&
+        actual.To == expected.To && actual.Cost == expected.Cost && actual.Tax == expected.Tax;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithTwoRefs(Ticket[] left, int i, Ticket[] right, int j, bool reselect)
+    {
+        ref Ticket a = ref left[i];
+        ref Ticket b = ref right[j];
+        ObserveFlow();
+        if (reselect)
+        {
+            a = ref left[1];
+            b = ref right[1];
+            ObserveFlow();
+        }
+        Swap(ref a, ref b);
+        return a.Cost + b.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Swap(ref Ticket a, ref Ticket b)
+    {
+        swaps++;
+        Ticket snapshot = a;
+        a = b;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        b = snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithMixedRefs(Ticket[] rows, Ticket value, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        Swap(ref row, ref value);
+        return row.Cost;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
