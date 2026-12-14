@@ -40,6 +40,14 @@ internal static class SoaRowRefSmoke
         if (captures != 1)
             return 2;
 
+        var flow = new Ticket[3];
+        flow[0] = initial;
+        flow[1] = replacement;
+        if (FollowBranches(flow, leaveFirst: true) != initial.Cost + 4 ||
+            FollowBranches(flow, leaveFirst: false) != replacement.Cost + 4 ||
+            flow[0].Cost != initial.Cost + 4 || flow[1].Cost != replacement.Cost + 4)
+            return 11;
+
         WriteTwoFields(rows, 2, 47);
         ReadTwoFields(rows, 2, out long sum);
         if (sum != 94 || rows[2].Id != 47 || rows[2].Cost != 47 || rows[2].Tax != 0)
@@ -112,6 +120,30 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Capture() => captures++;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long FollowBranches(Ticket[] rows, bool leaveFirst)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (!leaveFirst)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (i == 2)
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            row.Cost++;
+        }
+
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ObserveFlow() => GC.KeepAlive(null);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)

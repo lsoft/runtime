@@ -5849,7 +5849,19 @@ private:
     BasicBlock* impPushCatchArgOnStack(BasicBlock* hndBlk, CORINFO_CLASS_HANDLE clsHnd, bool isSingleBlockFilter);
 
     bool impBlockIsInALoop(BasicBlock* block);
-    void impImportBlockCode(BasicBlock* block);
+    struct SoaRefLocal
+    {
+        CORINFO_CLASS_HANDLE elementClass = nullptr;
+        unsigned flags = 0;
+        unsigned array = BAD_VAR_NUM;
+        unsigned index = BAD_VAR_NUM;
+        bool hasOtherStore = false;
+
+        bool IsLogical() const { return array != BAD_VAR_NUM; }
+    };
+
+    SoaRefLocal* impFindSoaRefLocals();
+    void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags, bool store);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
                               GenTree* array, GenTree* index, GenTree* value);
@@ -5870,7 +5882,7 @@ private:
 
     var_types impGetByRefResultType(genTreeOps oper, bool fUnsigned, GenTree** pOp1, GenTree** pOp2);
 
-    void impImportBlock(BasicBlock* block);
+    void impImportBlock(BasicBlock* block, SoaRefLocal* soaRefs);
 
     // Assumes that "block" is a basic block that completes with a non-empty stack. We will assign the values
     // on the stack to local variables (the "spill temp" variables). The successor blocks will assume that
