@@ -107,6 +107,7 @@ internal static class SoaRowRefSmoke
     private static Ticket[] bridgeOtherRows = null;
     private static int ehFinallyCalls;
     private static bool throwFromFinally = false;
+    private static int computedArgumentCalls;
 
     public static int Main(string[] args)
     {
@@ -313,6 +314,12 @@ internal static class SoaRowRefSmoke
         if (CallWithOrdinaryArgument(argumentRows, second: true, 101, 28) != 130 ||
             argumentRows[0].Cost != initial.Cost || argumentRows[1].Cost != 130)
             return 39;
+
+        if (CallWithComputedArgument(argumentRows, second: true, fail: false) != replacement.Id + 7 ||
+            CallWithComputedArgument(argumentRows, second: true, fail: true) != replacement.Id + 10 ||
+            argumentRows[0].Cost != initial.Cost || argumentRows[1].Id != replacement.Id + 4 ||
+            computedArgumentCalls != 2)
+            return 40;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -763,6 +770,38 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithComputedArgument(Ticket[] rows, bool second, bool fail)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        try
+        {
+            SetCost(ref row, NextArgument(rows, fail));
+        }
+        catch (FormatException)
+        {
+            row.Cost += 3;
+        }
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long NextArgument(Ticket[] rows, bool fail)
+    {
+        computedArgumentCalls++;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        rows[1].Id += 2;
+        if (fail)
+            throw new FormatException();
+        return rows[1].Id + 5;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)
     {
         ref Ticket row = ref rows[index];
@@ -790,9 +829,9 @@ internal static class SoaRowRefSmoke
     {
         ref Ticket row = ref rows[index];
         GC.KeepAlive(row.Id);
-        Mutate(ref row, 1);
+        Mutate(ref row, 1, 0);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Mutate(ref Ticket row, long delta) => row.Cost += delta;
+    private static void Mutate(ref Ticket row, long delta, long extra) => row.Cost += delta + extra;
 }
