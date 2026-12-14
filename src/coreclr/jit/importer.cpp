@@ -6552,7 +6552,7 @@ bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLA
 
 GenTreeCall* Compiler::impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge, unsigned array, unsigned index,
                                                GenTree* receiver, GenTree* value, bool isCallvirt,
-                                               const SoaRefOperand* second, unsigned raw)
+                                               const SoaRefOperand* second, unsigned raw, bool deferDispatch)
 {
     const var_types retType = JITtype2varType(bridge.sig.retType);
     const bool hasReceiver = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
@@ -6584,9 +6584,18 @@ GenTreeCall* Compiler::impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge,
         GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
             CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtCloneExpr(receiver),
             gtNewIconEmbMethHndNode(bridge.hMethod), lookupType);
-        unsigned target = lvaGrabTemp(true DEBUGARG("SoA virtual bridge target"));
-        impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
-        call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), retType, impCurStmtDI);
+        unsigned temp = lvaGrabTemp(true DEBUGARG("SoA virtual bridge target"));
+        lvaGetDesc(temp)->lvType = TYP_I_IMPL;
+        GenTree* target = gtNewLclvNode(temp, TYP_I_IMPL);
+        if (deferDispatch)
+        {
+            // Keep the lookup inside the selected arm without exposing the specialized
+            // call to ordinary generic-virtual devirtualization.
+            target = gtNewOperNode(GT_COMMA, TYP_I_IMPL, gtNewStoreLclVarNode(temp, lookup), target);
+        }
+        else
+            impStoreToTemp(temp, lookup, CHECK_SPILL_ALL);
+        call = gtNewIndCallNode(target, retType, impCurStmtDI);
     }
     else
     {
@@ -6617,25 +6626,67 @@ GenTreeCall* Compiler::impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge,
 bool Compiler::impGetMixedSoaOrdinaryCall(const BYTE* call, const CORINFO_CALL_INFO& bridge,
                                          CORINFO_CALL_INFO* ordinary)
 {
-    // Both branches use the original call-site access rules. Limit the ordinary branch
-    // to direct static signatures without hidden arguments or a return buffer.
-    if ((*call != CEE_CALL) ||
-        ((bridge.methodFlags & (CORINFO_FLG_SOA_ROW_REF_RECEIVER | CORINFO_FLG_SOA_ROW_REF_DELEGATE)) != 0) ||
+    // Both branches use the original call-site access rules. The ordinary branch
+    // supports signatures without hidden arguments or a return buffer.
+    const bool isVirtual = bridge.kind == CORINFO_VIRTUALCALL_LDVIRTFTN &&
+                           ((bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0);
+    if ((!isVirtual && (*call != CEE_CALL || (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0)) ||
+        ((bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0) ||
         ((bridge.sig.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0) ||
         varTypeIsStruct(JITtype2varType(bridge.sig.retType)))
         return false;
 
     CORINFO_RESOLVED_TOKEN token;
     impResolveToken(call + 1, &token, CORINFO_TOKENKIND_Method);
-    eeGetCallInfo(&token, nullptr, CORINFO_CALLINFO_SECURITYCHECKS, ordinary);
+    const unsigned flags = CORINFO_CALLINFO_SECURITYCHECKS | (isVirtual ? CORINFO_CALLINFO_CALLVIRT : 0);
+    eeGetCallInfo(&token, nullptr, static_cast<CORINFO_CALLINFO_FLAGS>(flags), ordinary);
+    if (isVirtual)
+    {
+        if (ordinary->kind == CORINFO_CALL || ordinary->exactContextNeedsRuntimeLookup ||
+            ordinary->thisTransform != CORINFO_NO_THIS_TRANSFORM || ordinary->hMethod != token.hMethod)
+            return false;
+        ordinary->contextHandle = MAKE_CLASSCONTEXT(token.hClass);
+    }
+    else if (ordinary->kind != CORINFO_CALL || (ordinary->methodFlags & CORINFO_FLG_STATIC) == 0)
+        return false;
     const unsigned valueCount = (bridge.sig.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0 ? 1 : 0;
     const bool returnsRef = SoaBridgeReturnsRef(bridge);
-    return (ordinary->kind == CORINFO_CALL) && (ordinary->accessAllowed == CORINFO_ACCESS_ALLOWED) &&
-           ((ordinary->methodFlags & CORINFO_FLG_STATIC) != 0) &&
-           (ordinary->sig.callConv == CORINFO_CALLCONV_DEFAULT) && (ordinary->sig.numArgs == 1 + valueCount) &&
+    return (ordinary->accessAllowed == CORINFO_ACCESS_ALLOWED) &&
+           !ordinary->exactContextNeedsRuntimeLookup &&
+           ((ordinary->sig.callConv & ~CORINFO_CALLCONV_GENERIC) ==
+            (isVirtual ? CORINFO_CALLCONV_HASTHIS : CORINFO_CALLCONV_DEFAULT)) &&
+           (ordinary->sig.numArgs == 1 + valueCount) &&
            (returnsRef ? (ordinary->sig.retType == CORINFO_TYPE_BYREF)
                        : ((ordinary->sig.retType == bridge.sig.retType) &&
                           (ordinary->sig.retTypeClass == bridge.sig.retTypeClass)));
+}
+
+GenTreeCall* Compiler::impBuildSoaOrdinaryCall(const CORINFO_CALL_INFO& ordinary, GenTree* receiver, unsigned raw,
+                                               GenTree* value, var_types retType)
+{
+    GenTreeCall* call;
+    if (receiver != nullptr)
+    {
+        CORINFO_CLASS_HANDLE declaringType = reinterpret_cast<CORINFO_CLASS_HANDLE>(
+            reinterpret_cast<size_t>(ordinary.contextHandle) & ~CORINFO_CONTEXTFLAGS_MASK);
+        GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
+            CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtCloneExpr(receiver), gtNewIconEmbMethHndNode(ordinary.hMethod),
+            gtNewIconEmbClsHndNode(declaringType));
+        unsigned temp = lvaGrabTemp(true DEBUGARG("Mixed SoA ordinary virtual target"));
+        lvaGetDesc(temp)->lvType = TYP_I_IMPL;
+        GenTree* target = gtNewOperNode(GT_COMMA, TYP_I_IMPL, gtNewStoreLclVarNode(temp, lookup),
+                                        gtNewLclvNode(temp, TYP_I_IMPL));
+        call = gtNewIndCallNode(target, retType, impCurStmtDI);
+        // The helper has already resolved the target. Pass the receiver as the first
+        // physical argument of this indirect managed call.
+        call->gtArgs.PushBack(this, NewCallArg::Primitive(receiver));
+    }
+    else
+        call = gtNewCallNode(CT_USER_FUNC, ordinary.hMethod, retType, impCurStmtDI);
+    call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(raw, TYP_BYREF)));
+    if (value != nullptr)
+        call->gtArgs.PushBack(this, NewCallArg::Primitive(value));
+    return call;
 }
 
 void Compiler::impRequireLogicalSoaRef(unsigned array)
@@ -6650,7 +6701,7 @@ void Compiler::impRequireLogicalSoaRef(unsigned array)
 
 SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, GenTreeCall* call,
                                          CORINFO_CLASS_HANDLE element, unsigned sourceArray, unsigned sourceRaw,
-                                         const CORINFO_CALL_INFO* ordinary, GenTree* ordinaryValue)
+                                         const CORINFO_CALL_INFO* ordinary, GenTree* ordinaryReceiver, GenTree* ordinaryValue)
 {
     const unsigned resultIndex = lvaGrabTemp(true DEBUGARG("SoA ref bridge result index"));
     impStoreToTemp(resultIndex, gtNewZeroConNode(TYP_I_IMPL), CHECK_SPILL_ALL);
@@ -6685,10 +6736,8 @@ SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, Gen
     {
         // Both entries write scratch results. A throwing call cannot change the caller's alias.
         impStoreToTemp(resultArray, gtNewNull(), CHECK_SPILL_ALL);
-        GenTreeCall* ordinaryCall = gtNewCallNode(CT_USER_FUNC, ordinary->hMethod, TYP_BYREF, impCurStmtDI);
-        ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(sourceRaw, TYP_BYREF)));
-        if (ordinaryValue != nullptr)
-            ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(ordinaryValue));
+        GenTreeCall* ordinaryCall = impBuildSoaOrdinaryCall(*ordinary, ordinaryReceiver, sourceRaw, ordinaryValue,
+                                                           TYP_BYREF);
         GenTree* ordinaryStore;
         if (rawSlot != BAD_VAR_NUM)
         {
@@ -6802,6 +6851,14 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
         impRequireLogicalSoaRef(row->array);
     if ((second != nullptr) && (second->raw != BAD_VAR_NUM) && !mixedArgs)
         impRequireLogicalSoaRef(second->array);
+    GenTree* ordinaryReceiver = nullptr;
+    if (useOrdinary && (receiver != nullptr))
+    {
+        const unsigned temp = lvaGrabTemp(true DEBUGARG("Mixed SoA virtual receiver"));
+        impStoreToTemp(temp, receiver, CHECK_SPILL_ALL);
+        receiver = gtNewLclvNode(temp, TYP_REF);
+        ordinaryReceiver = gtNewLclvNode(temp, TYP_REF);
+    }
     if (useOrdinary && (value != nullptr))
     {
         const unsigned temp = lvaGrabTemp(true DEBUGARG("mixed ref ordinary value argument"));
@@ -6812,11 +6869,11 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     GenTreeCall* call =
         impBuildSoaRefBridgeCall(bridge, row->array, row->index, receiver,
                                  useOrdinary && value != nullptr ? gtCloneExpr(value) : value,
-                                 *callCode == CEE_CALLVIRT, second, row->raw);
+                                 *callCode == CEE_CALLVIRT, second, row->raw, ordinaryReceiver != nullptr);
     if (returnsRef)
     {
         SoaRefOperand* result = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
-            bridge, call, element, row->array, row->raw, useOrdinary ? &ordinary : nullptr, value));
+            bridge, call, element, row->array, row->raw, useOrdinary ? &ordinary : nullptr, ordinaryReceiver, value));
         impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
                        typeInfo(result));
         return true;
@@ -6825,10 +6882,7 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     if (useOrdinary)
     {
         const var_types retType = call->TypeGet();
-        GenTreeCall* ordinaryCall = gtNewCallNode(CT_USER_FUNC, ordinary.hMethod, retType, impCurStmtDI);
-        ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->raw, TYP_BYREF)));
-        if (value != nullptr)
-            ordinaryCall->gtArgs.PushBack(this, NewCallArg::Primitive(value));
+        GenTreeCall* ordinaryCall = impBuildSoaOrdinaryCall(ordinary, ordinaryReceiver, row->raw, value, retType);
 
         GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(row->array, TYP_REF), gtNewNull());
         GenTreeQmark* selected = gtNewQmarkNode(retType, isLogical, gtNewColonNode(retType, call, ordinaryCall));
@@ -8022,6 +8076,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     if (useBridge && (bridgeElement == ref.elementClass) && (!ref.IsMixed() || SoaBridgeReturnsRef(bridge)))
                     {
                         const unsigned callSize = static_cast<unsigned>(bridgeCall - next) + 1 + sizeof(mdToken);
+                        GenTree* ordinaryReceiver = nullptr;
                         auto newBridgeCall = [&](bool useOrdinary = false) {
                             impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref managed bridge call"));
                             if (ref.IsMixed() && !useOrdinary)
@@ -8032,8 +8087,16 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             const bool needsReceiver =
                                 (bridge.methodFlags & (CORINFO_FLG_SOA_ROW_REF_RECEIVER | CORINFO_FLG_SOA_ROW_REF_DELEGATE)) != 0;
                             GenTree* receiver = needsReceiver ? impPopStack().val : nullptr;
+                            if (useOrdinary && (receiver != nullptr))
+                            {
+                                const unsigned temp = lvaGrabTemp(true DEBUGARG("Mixed SoA virtual receiver"));
+                                impStoreToTemp(temp, receiver, CHECK_SPILL_ALL);
+                                receiver = gtNewLclvNode(temp, TYP_REF);
+                                ordinaryReceiver = gtNewLclvNode(temp, TYP_REF);
+                            }
                             return impBuildSoaRefBridgeCall(bridge, ref.array, ref.index, receiver, value,
-                                                            *bridgeCall == CEE_CALLVIRT);
+                                                            *bridgeCall == CEE_CALLVIRT, nullptr, BAD_VAR_NUM,
+                                                            ordinaryReceiver != nullptr);
                         };
                         if (!SoaBridgeReturnsRef(bridge))
                         {
@@ -8074,7 +8137,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                                 ? gtNewLclvNode(valueLocal, lvaGetDesc(valueLocal)->TypeGet()) : nullptr;
                             SoaRefOperand result = impFinishSoaRefCall(
                                 bridge, call, bridgeElement, ref.array, ref.raw, useOrdinary ? &ordinary : nullptr,
-                                ordinaryValue);
+                                ordinaryReceiver, ordinaryValue);
                             impStoreToTemp(target.array, gtNewLclvNode(result.array, TYP_REF), CHECK_SPILL_ALL);
                             impStoreToTemp(target.index, gtNewLclvNode(result.index, TYP_I_IMPL), CHECK_SPILL_ALL);
                             if (target.IsMixed())

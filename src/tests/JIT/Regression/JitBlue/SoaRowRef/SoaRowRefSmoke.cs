@@ -463,6 +463,48 @@ internal static class SoaRowRefSmoke
 #endif
         }
 
+#if SOA_REF_ACCESSORS
+        foreach (bool selectArray in new[] { false, true })
+        {
+            foreach (bool useInterface in new[] { false, true })
+            {
+                Ticket[] mixed = [initial];
+                var holder = new TicketHolder { Value = initial };
+                var adds = new AddingRowRef();
+                var subtracts = new SubtractingRowRef();
+                if (UseMixedVirtual(mixed, holder, selectArray, adds, useInterface) != initial.Cost + 6 ||
+                    UseMixedVirtual(mixed, holder, selectArray, subtracts, useInterface) != initial.Cost + 4 ||
+                    adds.Calls != 1 || subtracts.Calls != 1 ||
+                    mixed[0].Cost != initial.Cost + (selectArray ? 4 : 0) ||
+                    holder.Value.Cost != initial.Cost + (selectArray ? 0 : 4))
+                    return 60;
+
+                if (UseMixedExactGeneric(mixed, holder, selectArray) != initial.Cost + 5)
+                    return 61;
+                try
+                {
+                    UseMixedVirtual(mixed, holder, selectArray, null!, useInterface);
+                    return 62;
+                }
+                catch (NullReferenceException)
+                {
+                }
+                var unsupported = new UnsupportedRowRef();
+                try
+                {
+                    if (UseMixedVirtual(mixed, holder, selectArray, unsupported, useInterface) != 1 ||
+                        unsupported.Calls != 1 || (selectArray && args.Length == 0))
+                        return 63;
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    if (!selectArray || args.Length != 0 || unsupported.Calls != 0)
+                        return 64;
+                }
+            }
+        }
+#endif
+
         WriteTwoFields(rows, 2, 47);
         ReadTwoFields(rows, 2, out long sum);
         if (sum != 94 || rows[2].Id != 47 || rows[2].Cost != 47 || rows[2].Tax != 0)
@@ -575,6 +617,38 @@ internal static class SoaRowRefSmoke
     private static long NextMixedId(long id) => id + 1;
 
 #if SOA_REF_ACCESSORS
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseMixedVirtual(Ticket[] rows, TicketHolder holder, bool selectArray,
+                                        PolymorphicRowRef receiver, bool useInterface)
+    {
+        ref Ticket row = ref holder.Value;
+        if (selectArray)
+        {
+            row = ref rows[0];
+            ObserveFlow();
+        }
+        if (useInterface)
+            row = ref ((IVirtualRowRef)receiver).Update(ref row);
+        else
+            row = ref receiver.Update(ref row);
+        row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UseMixedExactGeneric(Ticket[] rows, TicketHolder holder, bool selectArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (selectArray)
+        {
+            row = ref rows[0];
+            ObserveFlow();
+        }
+        row = ref GenericForward(ref row);
+        row.Cost++;
+        return row.Cost;
+    }
+
     private static Ticket[] s_mixedReturnRows = null!;
     private static TicketHolder s_mixedReturnHolder = null!;
 
