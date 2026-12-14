@@ -20,6 +20,12 @@ internal struct Ticket
     public decimal Tax;
 }
 
+internal struct SmallTicket
+{
+    [SoaPrototype.Soa]
+    public long Cost;
+}
+
 internal static class CrossTypeSoaRefCalls
 {
     internal static void Mutate(ref Ticket row)
@@ -120,6 +126,15 @@ internal static class SoaRowRefSmoke
         if (CallAcrossTypes(cross, second: true) != replacement.Cost + 18 ||
             cross[1].Cost != replacement.Cost + 18 || cross[1].Id != replacement.Id + 4)
             return 20;
+
+        if (CallGeneric(cross, second: true) != replacement.Cost + 20 ||
+            cross[1].Cost != replacement.Cost + 20 || cross[1].Id != replacement.Id + 4)
+            return 21;
+
+        var small = new SmallTicket[2];
+        small[1] = new SmallTicket { Cost = 110 };
+        if (CallSmallGeneric(small, second: true) != 113 || small[1].Cost != 113)
+            return 22;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -318,6 +333,50 @@ internal static class SoaRowRefSmoke
         row = ref CrossTypeSoaRefCalls.Forward(ref row);
         ObserveFlow();
         row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallGeneric(Ticket[] rows, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref GenericForward(ref row);
+        ObserveFlow();
+        row.Cost += 2;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref T GenericForward<T>(ref T row)
+    {
+        if (typeof(T) != typeof(Ticket) && typeof(T) != typeof(SmallTicket))
+            throw new ArgumentException();
+
+        T saved = row;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row = saved;
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallSmallGeneric(SmallTicket[] rows, bool second)
+    {
+        ref SmallTicket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref GenericForward(ref row);
+        ObserveFlow();
+        row.Cost += 3;
         return row.Cost;
     }
 

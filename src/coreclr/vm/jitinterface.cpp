@@ -257,21 +257,29 @@ void CEEInfo::GetTypeContext(const CORINFO_SIG_INST *info, SigTypeContext *pType
         pTypeContext);
 }
 
+static MethodDesc* GetSoaRefStubSource(MethodDesc* method);
+
 MethodDesc* CEEInfo::GetMethodFromContext(CORINFO_CONTEXT_HANDLE context)
 {
     LIMITED_METHOD_CONTRACT;
 
+    MethodDesc* method;
     if (context == METHOD_BEING_COMPILED_CONTEXT())
-        return m_pMethodBeingCompiled;
-
-    if (((size_t) context & CORINFO_CONTEXTFLAGS_MASK) == CORINFO_CONTEXTFLAGS_CLASS)
+    {
+        method = m_pMethodBeingCompiled;
+    }
+    else if (((size_t)context & CORINFO_CONTEXTFLAGS_MASK) == CORINFO_CONTEXTFLAGS_CLASS)
     {
         return NULL;
     }
     else
     {
-        return GetMethod((CORINFO_METHOD_HANDLE)((size_t) context & ~CORINFO_CONTEXTFLAGS_MASK));
+        method = GetMethod((CORINFO_METHOD_HANDLE)((size_t)context & ~CORINFO_CONTEXTFLAGS_MASK));
     }
+
+    if (MethodDesc* source = GetSoaRefStubSource(method))
+        return source;
+    return method;
 }
 
 TypeHandle CEEInfo::GetTypeFromContext(CORINFO_CONTEXT_HANDLE context)
@@ -4938,7 +4946,8 @@ static bool SoaRefBridgeEnabled()
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr)
 {
     STANDARD_VM_CONTRACT;
-    if (!SoaRefBridgeEnabled() || !method->IsIL() || !method->IsStatic() || method->HasClassOrMethodInstantiation() ||
+    if (!SoaRefBridgeEnabled() || !method->IsIL() || !method->IsStatic() || method->ContainsGenericVariables() ||
+        method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg() ||
         method->IsSynchronized() || method->IsClassConstructor() ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
@@ -4970,7 +4979,8 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
 static MethodDesc* GetSoaRefStubSource(MethodDesc* method)
 {
     LIMITED_METHOD_CONTRACT;
-    if (!method->IsILStub() || method->AsDynamicMethodDesc()->GetILStubType() != DynamicMethodDesc::StubSoaRowRef)
+    if (method == nullptr || !method->IsILStub() ||
+        method->AsDynamicMethodDesc()->GetILStubType() != DynamicMethodDesc::StubSoaRowRef)
         return nullptr;
 
     return method->AsDynamicMethodDesc()->GetILStubResolver()->GetStubTargetMethodDesc();
@@ -7739,7 +7749,13 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
 
     SigTypeContext context;
 
-    if (exactContext == NULL || exactContext == METHOD_BEING_COMPILED_CONTEXT())
+    if (MethodDesc* source = GetSoaRefStubSource(ftn))
+    {
+        // The physical signature is closed over exact handles. The source local
+        // signature can still contain type parameters of the original method.
+        SigTypeContext::InitTypeContext(source, &context);
+    }
+    else if (exactContext == NULL || exactContext == METHOD_BEING_COMPILED_CONTEXT())
     {
         SigTypeContext::InitTypeContext(ftn, &context);
     }
