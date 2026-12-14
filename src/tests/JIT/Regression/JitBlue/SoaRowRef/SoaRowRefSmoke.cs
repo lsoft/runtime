@@ -389,12 +389,24 @@ internal static class SoaRowRefSmoke
             {
                 s_mixedReturnRows = [initial];
                 s_mixedReturnHolder = new TicketHolder { Value = initial };
-                if (UseMixedReturn(mixed, holder, selectArray) != initial.Cost + 4 ||
+                if (UseMixedReturn(mixed, holder, selectArray, selectArray) != initial.Cost + 4 ||
                     s_mixedReturnRows[0].Cost != initial.Cost + (selectArray ? 4 : 0) ||
                     s_mixedReturnHolder.Value.Cost != initial.Cost + (selectArray ? 0 : 4) ||
                     !Matches(mixed[0], selectArray ? expected : initial) ||
                     !Matches(holder.Value, selectArray ? initial : expected))
                     return 50;
+                if (selectArray)
+                {
+                    Ticket returned = initial;
+                    returned.Cost += 4;
+                    returned.Id += 6;
+                    if (UseMixedReturn(mixed, holder, selectArray, false) != returned.Cost ||
+                        !Matches(s_mixedReturnHolder.Value, returned) || !Matches(mixed[0], expected))
+                        return 51;
+                    if (UsePureInputMixedResult(mixed, holder, true) != returned.Cost ||
+                        UsePureInputMixedResult(mixed, holder, false) != initial.Cost)
+                        return 52;
+                }
             }
 #endif
         }
@@ -538,7 +550,7 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long UseMixedReturn(Ticket[] rows, TicketHolder holder, bool selectArray)
+    private static long UseMixedReturn(Ticket[] rows, TicketHolder holder, bool selectArray, bool returnArray)
     {
         ref Ticket row = ref holder.Value;
         if (selectArray)
@@ -546,19 +558,11 @@ internal static class SoaRowRefSmoke
             row = ref rows[0];
             ObserveFlow();
         }
-        row = ref SelectMixedReturn(ref row, selectArray);
-        if (selectArray)
-        {
-            try
-            {
-                bool selectOrdinary = false;
-                row = ref SelectMixedReturn(ref row, selectOrdinary);
-                return -1;
-            }
-            catch (PlatformNotSupportedException)
-            {
-            }
-        }
+        row = ref SelectMixedReturn(ref row, returnArray);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        Ticket replacement = row;
+        replacement.Id += 6;
+        row = replacement;
         try
         {
             row = ref ThrowMixedReturn(ref row);
@@ -568,6 +572,25 @@ internal static class SoaRowRefSmoke
             row.Cost += 4;
         }
         return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UsePureInputMixedResult(Ticket[] rows, TicketHolder holder, bool redirect)
+    {
+        ref Ticket source = ref rows[0];
+        if (source.Id == 0)
+        {
+            source = ref rows[1];
+            ObserveFlow();
+        }
+        ref Ticket result = ref holder.Value;
+        if (redirect)
+        {
+            bool returnArray = false;
+            result = ref SelectMixedReturn(ref source, returnArray);
+            ObserveFlow();
+        }
+        return result.Cost;
     }
 #endif
 
