@@ -781,7 +781,7 @@ enum CorInfoFlag
     CORINFO_FLG_SOA_ROW_REF_BRIDGE     = 0x08000000, // prototype companion entry compiled from the original IL
     CORINFO_FLG_DONT_INLINE           = 0x10000000, // The method should not be inlined
     CORINFO_FLG_DONT_INLINE_CALLER    = 0x20000000, // The method should not be inlined, nor should its callers. It cannot be tail called.
-//  CORINFO_FLG_UNUSED                = 0x40000000,
+    CORINFO_FLG_SOA_ROW_REF_RECEIVER   = 0x40000000, // specialized SoA bridge has an explicit object receiver
 
     // These are internal flags that can only be on Classes
     CORINFO_FLG_VALUECLASS            = 0x00010000, // is the class a value class

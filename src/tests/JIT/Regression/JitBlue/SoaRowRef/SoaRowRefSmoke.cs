@@ -38,6 +38,28 @@ internal static class CrossTypeSoaRefCalls
     internal static ref Ticket Forward(ref Ticket row) => ref row;
 }
 
+internal interface IVirtualRowRef
+{
+    ref Ticket Update(ref Ticket row);
+}
+
+internal sealed class FinalRowRefReceiver : IVirtualRowRef
+{
+    private readonly long delta;
+    public int Calls;
+
+    public FinalRowRefReceiver(long delta) => this.delta = delta;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public ref Ticket Update(ref Ticket row)
+    {
+        Calls++;
+        row.Cost += delta;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ref row;
+    }
+}
+
 internal static class SoaRowRefSmoke
 {
     private static int captures;
@@ -135,6 +157,22 @@ internal static class SoaRowRefSmoke
         small[1] = new SmallTicket { Cost = 110 };
         if (CallSmallGeneric(small, second: true) != 113 || small[1].Cost != 113)
             return 22;
+
+        var receiver = new FinalRowRefReceiver(41);
+        if (CallFinalVirtual(cross, receiver, second: true) != replacement.Cost + 62 ||
+            cross[1].Cost != replacement.Cost + 62 || receiver.Calls != 1)
+            return 23;
+
+        try
+        {
+            CallFinalVirtual(cross, null!, second: true);
+            return 24;
+        }
+        catch (NullReferenceException)
+        {
+            if (cross[1].Cost != replacement.Cost + 62 || receiver.Calls != 1)
+                return 25;
+        }
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -377,6 +415,22 @@ internal static class SoaRowRefSmoke
         row = ref GenericForward(ref row);
         ObserveFlow();
         row.Cost += 3;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallFinalVirtual(Ticket[] rows, FinalRowRefReceiver receiver, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref receiver.Update(ref row);
+        ObserveFlow();
+        row.Cost++;
         return row.Cost;
     }
 

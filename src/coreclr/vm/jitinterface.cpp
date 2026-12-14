@@ -4946,9 +4946,10 @@ static bool SoaRefBridgeEnabled()
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr)
 {
     STANDARD_VM_CONTRACT;
-    if (!SoaRefBridgeEnabled() || !method->IsIL() || !method->IsStatic() || method->ContainsGenericVariables() ||
+    if (!SoaRefBridgeEnabled() || !method->IsIL() || method->ContainsGenericVariables() ||
         method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg() ||
         method->IsSynchronized() || method->IsClassConstructor() ||
+        (!method->IsStatic() && (method->GetMethodTable()->IsValueType() || method->GetMethodTable()->IsInterface())) ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
 
@@ -5010,9 +5011,10 @@ static MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original)
         return found;
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
+    const bool hasReceiver = !original->IsStatic();
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sig.AppendData(returnsRef ? 3 : 2);
+    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0));
     if (returnsRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
@@ -5021,6 +5023,11 @@ static MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original)
     else
     {
         sig.AppendElementType(ELEMENT_TYPE_VOID);
+    }
+    if (hasReceiver)
+    {
+        sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+        sig.AppendPointer(TypeHandle(original->GetMethodTable()).AsPtr());
     }
     sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
     sig.AppendPointer(array.AsPtr());
@@ -5687,14 +5694,20 @@ void CEEInfo::getCallInfo(
 
     if ((flags & CORINFO_CALLINFO_SOA_ROW_REF) != 0 &&
         pResult->accessAllowed == CORINFO_ACCESS_ALLOWED && pResult->kind == CORINFO_CALL &&
+        pResult->thisTransform == CORINFO_NO_THIS_TRANSFORM &&
         (GetMethod(callerHandle)->GetMethodTable() == pMD->GetMethodTable() ||
          (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0))
     {
-        if (MethodDesc* bridge = GetOrCreateSoaRefBridge(pMD))
+        MethodDesc* target = GetMethod(pResult->hMethod);
+        if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target))
         {
+            const bool needsNullCheck = pResult->nullInstanceCheck;
             *pResult = {};
             pResult->hMethod = (CORINFO_METHOD_HANDLE)bridge;
             pResult->methodFlags = CORINFO_FLG_STATIC | CORINFO_FLG_DONT_INLINE | CORINFO_FLG_SOA_ROW_REF_BRIDGE;
+            if (!target->IsStatic())
+                pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
+            pResult->nullInstanceCheck = needsNullCheck;
             pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
             pResult->kind = CORINFO_CALL;
             getMethodSigInternal(pResult->hMethod, &pResult->sig, nullptr, SK_NOT_CALLSITE);
@@ -6616,8 +6629,12 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
 
     if (!GetSoaRefEntryElement(pMD).IsNull())
         result |= CORINFO_FLG_SOA_ROW_REF_ENTRY;
-    if (GetSoaRefStubSource(pMD) != nullptr)
+    if (MethodDesc* source = GetSoaRefStubSource(pMD))
+    {
         result |= CORINFO_FLG_SOA_ROW_REF_BRIDGE;
+        if (!source->IsStatic())
+            result |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
+    }
 
     if (pMD->IsSharedByGenericInstantiations())
     {
