@@ -588,13 +588,15 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
         MetaSig declaration(soaStatic);
         MetaSig actual(target);
-        if (actual.NumFixedArgs() != 1 ||
+        if (actual.NumFixedArgs() != declaration.NumFixedArgs() ||
             actual.GetRetTypeHandleThrowing() != declaration.GetRetTypeHandleThrowing())
             COMPlusThrow(kPlatformNotSupportedException);
-        actual.NextArg();
-        declaration.NextArg();
-        if (actual.GetLastTypeHandleThrowing() != declaration.GetLastTypeHandleThrowing())
-            COMPlusThrow(kPlatformNotSupportedException);
+        while (actual.NextArg() != ELEMENT_TYPE_END)
+        {
+            declaration.NextArg();
+            if (actual.GetLastTypeHandleThrowing() != declaration.GetLastTypeHandleThrowing())
+                COMPlusThrow(kPlatformNotSupportedException);
+        }
 
         GCX_PREEMP();
         target = GetOrCreateSoaRefBridge(target);

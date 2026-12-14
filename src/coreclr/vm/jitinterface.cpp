@@ -4947,6 +4947,22 @@ static bool IsSoaRefDelegateDeclaration(MethodDesc* method)
     return method->GetMethodTable()->IsDelegate() && COMDelegate::IsDelegateInvokeMethod(method);
 }
 
+static bool IsSoaRefValueArg(TypeHandle type)
+{
+    const CorElementType kind = type.GetSignatureCorElementType();
+    return CorTypeInfo::IsObjRef(kind) ||
+           (kind >= ELEMENT_TYPE_BOOLEAN && kind <= ELEMENT_TYPE_R8) || kind == ELEMENT_TYPE_I || kind == ELEMENT_TYPE_U;
+}
+
+static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
+{
+    MetaSig sig(original);
+    if (sig.GetRetTypeHandleThrowing().IsByRef())
+        signature->flags |= CORINFO_SIGFLAG_SOA_REF_RESULT;
+    if (sig.NumFixedArgs() == 2)
+        signature->flags |= CORINFO_SIGFLAG_SOA_VALUE_ARG;
+}
+
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
 {
     STANDARD_VM_CONTRACT;
@@ -4962,7 +4978,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         return TypeHandle();
 
     MetaSig sig(method);
-    if (sig.NumFixedArgs() != 1 || sig.IsVarArg())
+    if (sig.NumFixedArgs() < 1 || sig.NumFixedArgs() > 2 || sig.IsVarArg())
         return TypeHandle();
 
     TypeHandle result = sig.GetRetTypeHandleThrowing();
@@ -4974,6 +4990,12 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         (result.IsValueType() && !result.IsByRefLike());
     if (!argument.IsByRef() || (isRefResult ? result != argument : !ordinaryResult))
         return TypeHandle();
+    if (sig.NumFixedArgs() == 2)
+    {
+        sig.NextArg();
+        if (!IsSoaRefValueArg(sig.GetLastTypeHandleThrowing()))
+            return TypeHandle();
+    }
 
     TypeHandle element = argument.GetTypeParam();
     if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
@@ -5026,9 +5048,11 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
+    MetaSig sourceSig(original);
+    const bool hasValueArg = sourceSig.NumFixedArgs() == 2;
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0));
+    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0) + (hasValueArg ? 1 : 0));
     if (returnsRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
@@ -5036,7 +5060,6 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     }
     else
     {
-        MetaSig sourceSig(original);
         if (sourceSig.IsReturnTypeVoid())
         {
             sig.AppendElementType(ELEMENT_TYPE_VOID);
@@ -5055,6 +5078,13 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
     sig.AppendPointer(array.AsPtr());
     sig.AppendElementType(ELEMENT_TYPE_I);
+    if (hasValueArg)
+    {
+        sourceSig.NextArg();
+        sourceSig.NextArg();
+        sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+        sig.AppendPointer(sourceSig.GetLastTypeHandleThrowing().AsPtr());
+    }
     if (returnsRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_BYREF);
@@ -5742,6 +5772,7 @@ void CEEInfo::getCallInfo(
                 pResult->kind = direct ? CORINFO_CALL : CORINFO_VIRTUALCALL_LDVIRTFTN;
                 pResult->contextHandle = direct ? nullptr : MAKE_CLASSCONTEXT(pResolvedToken->hClass);
                 getMethodSigInternal(pResult->hMethod, &pResult->sig, nullptr, SK_NOT_CALLSITE);
+                AddSoaRefBridgeSigFlags(target, &pResult->sig);
             }
         }
     }
@@ -7835,6 +7866,8 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         &methInfo->args);
 
     setILStubSigFlag(ftn, &methInfo->args);
+    if (MethodDesc* source = GetSoaRefStubSource(ftn))
+        AddSoaRefBridgeSigFlags(source, &methInfo->args);
 
     // Shared generic or static per-inst methods and shared methods on generic structs
     // take an extra argument representing their instantiation

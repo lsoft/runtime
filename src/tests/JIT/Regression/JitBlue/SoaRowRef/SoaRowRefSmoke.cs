@@ -306,6 +306,13 @@ internal static class SoaRowRefSmoke
             ehRows[1].Cost != replacement.Cost + 8 || ehRows[1].Id != replacement.Id + 3 ||
             ehRows[0].Cost != initial.Cost || invalidTarget[0].Cost != 0 || ehFinallyCalls != 2)
             return 38;
+
+        var argumentRows = new Ticket[2];
+        argumentRows[0] = initial;
+        argumentRows[1] = replacement;
+        if (CallWithOrdinaryArgument(argumentRows, second: true, 101, 28) != 130 ||
+            argumentRows[0].Cost != initial.Cost || argumentRows[1].Cost != 130)
+            return 39;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -724,6 +731,36 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowFormat() => throw new FormatException();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithOrdinaryArgument(Ticket[] rows, bool second, long value, long increment)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        SetCost(ref row, value);
+        long adjustment = increment / 2;
+        row = ref AddCost(ref row, adjustment);
+        row = ref AddCost(ref row, adjustment);
+        ObserveFlow();
+        row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SetCost(ref Ticket row, long value) => row.Cost = value;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket AddCost(ref Ticket row, long amount)
+    {
+        row.Cost += amount;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ref row;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)

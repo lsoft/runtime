@@ -14,6 +14,8 @@ The bridge takes one tracked ref local and places the result into a tracked ref 
 
 Synthetic compilation uses the original method's exception regions and resolves typed catch tokens in the original metadata and generic context. The tested paths include a typed catch and a compacting collection in a finally block inside the specialized frame, and a caller that retains the old ref when the callee throws from finally before returning a result.
 
+A method can also take one ordinary scalar or object-reference argument immediately after its row-reference parameter. The managed entry carries the ordinary argument after the array and index, ahead of the out-index slot for ref returns. The importer handles calls where the extra argument is an ordinary local or parameter load in the same basic block. It saves the argument value before resolving the receiver or entering the callee. An arbitrary argument expression and a second logical reference need evaluation-stack support beyond this slice.
+
 Virtual and interface calls on supported reference types resolve the actual target through the runtime's virtual function-pointer lookup. They use a separate cache key for the SoA entry. The managed indirect call carries the receiver and logical row in the specialized ABI. An unsupported override fails before its body runs, and ordinary virtual calls and delegate binding still use the ordinary entry.
 
 A single-cast delegate bound to an open static managed target with the exact row-reference signature can invoke the specialized entry. This path resolves the delegate instance's target without using the type-based virtual cache. Closed, multicast and unmanaged delegates with logical row arguments fail before any target runs.
