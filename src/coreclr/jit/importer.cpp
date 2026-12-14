@@ -6454,6 +6454,12 @@ static unsigned GetSoaRefLocalLoad(const BYTE* code, const BYTE* end)
     return BAD_VAR_NUM;
 }
 
+static bool SoaBridgeReturnsRef(const CORINFO_CALL_INFO& bridge)
+{
+    const bool hasReceiver = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
+    return bridge.sig.numArgs == (hasReceiver ? 4u : 3u) && bridge.sig.retType == CORINFO_TYPE_CLASS;
+}
+
 bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE* element,
                                  CORINFO_CALL_INFO* bridge)
 {
@@ -6471,12 +6477,12 @@ bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLA
                   bridge);
     const bool hasReceiver = (bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
     const bool isDelegate = (bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0;
-    const bool returnsRef = bridge->sig.numArgs == (hasReceiver ? 4u : 3u) && bridge->sig.retType == CORINFO_TYPE_CLASS;
-    const bool returnsVoid = bridge->sig.numArgs == (hasReceiver ? 3u : 2u) && bridge->sig.retType == CORINFO_TYPE_VOID;
+    const bool returnsRef = SoaBridgeReturnsRef(*bridge);
+    const bool ordinaryResult = bridge->sig.numArgs == (hasReceiver ? 3u : 2u);
     if ((bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) == 0 ||
         (bridge->accessAllowed != CORINFO_ACCESS_ALLOWED) ||
         (bridge->kind != CORINFO_CALL && ((!hasReceiver && !isDelegate) || bridge->kind != CORINFO_VIRTUALCALL_LDVIRTFTN)) ||
-        (bridge->sig.callConv != CORINFO_CALLCONV_DEFAULT) || (!returnsRef && !returnsVoid))
+        (bridge->sig.callConv != CORINFO_CALLCONV_DEFAULT) || (!returnsRef && !ordinaryResult))
         return false;
 
     CORINFO_ARG_LIST_HANDLE arrayArg = bridge->sig.args;
@@ -6590,7 +6596,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
                     {
                         CORINFO_CALL_INFO bridge;
                         CORINFO_CLASS_HANDLE element;
-                        if (impGetSoaRefBridge(code - 1, end, &element, &bridge) && bridge.sig.retType == CORINFO_TYPE_CLASS)
+                        if (impGetSoaRefBridge(code - 1, end, &element, &bridge) && SoaBridgeReturnsRef(bridge))
                         {
                             candidate = element;
                             candidateSource = previousLoad;
@@ -6790,20 +6796,20 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
     const bool isSoaBridge = (info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0;
     const bool bridgeHasReceiver = isSoaBridge && (info.compFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
     const unsigned bridgeRowArg = bridgeHasReceiver ? 1 : 0;
-    const bool returnsSoaRef = isSoaBridge && info.compRetType == TYP_REF;
+    const bool returnsSoaRef = isSoaBridge && info.compMethodInfo->args.numArgs == bridgeRowArg + 3;
     if (isSoaBridge)
     {
         CORINFO_SIG_INFO& sig = info.compMethodInfo->args;
         CORINFO_ARG_LIST_HANDLE arrayArg = bridgeHasReceiver ? info.compCompHnd->getArgNext(sig.args) : sig.args;
         CORINFO_CLASS_HANDLE arrayClass = info.compCompHnd->getArgClass(&sig, arrayArg);
-        if ((info.compArgsCount != bridgeRowArg + (returnsSoaRef ? 3u : 2u)) || (arrayClass == nullptr) ||
+        if ((sig.numArgs != bridgeRowArg + (returnsSoaRef ? 3u : 2u)) || (arrayClass == nullptr) ||
             (info.compCompHnd->getChildType(arrayClass, &bridgeArgument.elementClass) != CORINFO_TYPE_VALUECLASS))
             BADCODE("Invalid SoA managed ref bridge signature");
         bridgeArgument.flags = info.compCompHnd->getClassAttribs(bridgeArgument.elementClass);
         if ((bridgeArgument.flags & CORINFO_FLG_SOA_PROTOTYPE) == 0)
             BADCODE("SoA managed ref bridge without SoA layout");
-        bridgeArgument.array = bridgeRowArg;
-        bridgeArgument.index = bridgeRowArg + 1;
+        bridgeArgument.array = compMapILargNum(bridgeRowArg);
+        bridgeArgument.index = compMapILargNum(bridgeRowArg + 1);
     }
     const BYTE*                  soaStoreToken = nullptr;
     const BYTE*                  soaSecondStoreToken = nullptr;
@@ -7527,7 +7533,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                     if (returnsSoaRef && (next < codeEndp) && (*next == CEE_RET))
                     {
                         impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref bridge return"));
-                        GenTree* outIndex = gtNewLclvNode(bridgeRowArg + 2, TYP_BYREF);
+                        GenTree* outIndex = gtNewLclvNode(compMapILargNum(bridgeRowArg + 2), TYP_BYREF);
                         GenTree* index = gtNewLclvNode(ref.index, TYP_I_IMPL);
                         impAppendTree(gtNewStoreIndNode(TYP_I_IMPL, outIndex, index), CHECK_SPILL_ALL, impCurStmtDI);
                         impPushOnStack(gtNewLclvNode(ref.array, TYP_REF),
@@ -7591,9 +7597,19 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                             call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(ref.index, TYP_I_IMPL)));
                             return call;
                         };
-                        if (bridge.sig.retType == CORINFO_TYPE_VOID)
+                        if (!SoaBridgeReturnsRef(bridge))
                         {
-                            impAppendTree(newBridgeCall(TYP_VOID), CHECK_SPILL_ALL, impCurStmtDI);
+                            const var_types type = JITtype2varType(bridge.sig.retType);
+                            GenTreeCall* call = newBridgeCall(type);
+                            if (type == TYP_VOID)
+                            {
+                                impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
+                            }
+                            else
+                            {
+                                GenTree* value = impFixupCallStructReturn(call, bridge.sig.retTypeClass);
+                                impPushOnStack(value, makeTypeInfo(bridge.sig.retType, bridge.sig.retTypeClass));
+                            }
                             sz += callSize;
                             break;
                         }

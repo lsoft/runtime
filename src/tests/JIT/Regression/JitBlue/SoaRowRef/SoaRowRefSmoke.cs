@@ -288,6 +288,12 @@ internal static class SoaRowRefSmoke
                 }
             }
         }
+
+        var valueRows = new Ticket[2];
+        valueRows[1] = replacement;
+        if (!CallWithValueResults(valueRows, second: true, replacement) ||
+            valueRows[1].Cost != replacement.Cost + 8 || valueRows[1].Id != replacement.Id)
+            return 37;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -613,6 +619,35 @@ internal static class SoaRowRefSmoke
         row.Cost++;
         return row.Cost;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CallWithValueResults(Ticket[] rows, bool second, Ticket expected)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        Ticket snapshot = SnapshotAndMutate(ref row);
+        long loaded = ReadScalar(ref row);
+        row.Cost++;
+        return snapshot.Cost == expected.Cost && snapshot.Id == expected.Id &&
+            snapshot.Tax == expected.Tax && loaded == expected.Cost + expected.Id + 7;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket SnapshotAndMutate(ref Ticket row)
+    {
+        Ticket result = row;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += 7;
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ReadScalar(ref Ticket row) => row.Cost + row.Id;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)

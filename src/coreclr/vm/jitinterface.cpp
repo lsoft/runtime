@@ -4969,7 +4969,10 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     sig.NextArg();
     TypeHandle argument = sig.GetLastTypeHandleThrowing();
     const bool isRefResult = result.IsByRef();
-    if (!argument.IsByRef() || (isRefResult ? result != argument : !sig.IsReturnTypeVoid()))
+    const bool ordinaryResult = sig.IsReturnTypeVoid() ||
+        CorTypeInfo::IsObjRef(result.GetSignatureCorElementType()) ||
+        (result.IsValueType() && !result.IsByRefLike());
+    if (!argument.IsByRef() || (isRefResult ? result != argument : !ordinaryResult))
         return TypeHandle();
 
     TypeHandle element = argument.GetTypeParam();
@@ -5033,7 +5036,16 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     }
     else
     {
-        sig.AppendElementType(ELEMENT_TYPE_VOID);
+        MetaSig sourceSig(original);
+        if (sourceSig.IsReturnTypeVoid())
+        {
+            sig.AppendElementType(ELEMENT_TYPE_VOID);
+        }
+        else
+        {
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(sourceSig.GetRetTypeHandleThrowing().AsPtr());
+        }
     }
     if (hasReceiver)
     {
