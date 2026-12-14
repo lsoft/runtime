@@ -356,18 +356,53 @@ internal static class SoaRowRefSmoke
             if (!Matches(left[0], initial) || !Matches(right[0], initial) || swaps != 3)
                 return 45;
         }
-        if (args.Length == 0)
+        foreach (bool reverse in new[] { false, true })
         {
+            left[0] = initial;
+            var holder = new TicketHolder { Value = replacement };
+            int before = swaps;
+            CallWithMixedRefs(left, holder, reverse, index: 0);
+            if (!Matches(left[0], replacement) || !Matches(holder.Value, initial) || swaps != before + 1)
+                return 46;
             try
             {
-                CallWithMixedRefs(left, replacement, second: false);
-                return 46;
+                CallWithMixedRefs(left, holder, reverse, index: left.Length);
+                return 47;
             }
-            catch (PlatformNotSupportedException)
+            catch (IndexOutOfRangeException)
             {
-                if (!Matches(left[0], initial) || swaps != 3)
-                    return 47;
+                if (!Matches(left[0], replacement) || !Matches(holder.Value, initial) || swaps != before + 1)
+                    return 54;
             }
+        }
+        foreach (bool leftArray in new[] { false, true })
+        {
+            foreach (bool rightArray in new[] { false, true })
+            {
+                left[0] = initial;
+                right[0] = replacement;
+                var a = new TicketHolder { Value = initial };
+                var b = new TicketHolder { Value = replacement };
+                CallWithTwoMixedRefs(left, a, leftArray, right, b, rightArray, rightIndex: 0);
+                if (!Matches(left[0], leftArray ? replacement : initial) ||
+                    !Matches(right[0], rightArray ? initial : replacement) ||
+                    !Matches(a.Value, leftArray ? initial : replacement) ||
+                    !Matches(b.Value, rightArray ? replacement : initial))
+                    return 55;
+            }
+        }
+        var firstHolder = new TicketHolder { Value = initial };
+        var secondHolder = new TicketHolder { Value = replacement };
+        int previousSwaps = swaps;
+        try
+        {
+            CallWithTwoMixedRefs(left, firstHolder, false, right, secondHolder, true, rightIndex: right.Length);
+            return 56;
+        }
+        catch (IndexOutOfRangeException)
+        {
+            if (swaps != previousSwaps || !Matches(firstHolder.Value, initial))
+                return 57;
         }
 #endif
 
@@ -616,15 +651,7 @@ internal static class SoaRowRefSmoke
         {
             ObserveFlow();
         }
-        try
-        {
-            Swap(ref result, ref result);
-            if (!returnArray)
-                return -1;
-        }
-        catch (PlatformNotSupportedException) when (!returnArray)
-        {
-        }
+        Swap(ref result, ref result);
         result.Cost++;
         return result.Cost;
     }
@@ -1079,6 +1106,7 @@ internal static class SoaRowRefSmoke
     private static void Swap(ref Ticket a, ref Ticket b)
     {
         swaps++;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         Ticket snapshot = a;
         a = b;
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -1086,17 +1114,37 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long CallWithMixedRefs(Ticket[] rows, Ticket value, bool second)
+    private static void CallWithMixedRefs(Ticket[] rows, TicketHolder holder, bool reverse, int index)
     {
-        ref Ticket row = ref rows[0];
-        ObserveFlow();
-        if (second)
+        ref Ticket row = ref rows[index];
+        if (index == 1)
         {
             row = ref rows[1];
             ObserveFlow();
         }
-        Swap(ref row, ref value);
-        return row.Cost;
+        if (reverse)
+            Swap(ref holder.Value, ref row);
+        else
+            Swap(ref row, ref holder.Value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallWithTwoMixedRefs(Ticket[] left, TicketHolder leftHolder, bool leftArray,
+                                             Ticket[] right, TicketHolder rightHolder, bool rightArray, int rightIndex)
+    {
+        ref Ticket a = ref leftHolder.Value;
+        if (leftArray)
+        {
+            a = ref left[0];
+            ObserveFlow();
+        }
+        ref Ticket b = ref rightHolder.Value;
+        if (rightArray)
+        {
+            b = ref right[rightIndex];
+            ObserveFlow();
+        }
+        Swap(ref a, ref b);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

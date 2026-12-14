@@ -5866,12 +5866,12 @@ private:
 
     SoaRefLocal* impFindSoaRefLocals();
     bool impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE* element,
-                            CORINFO_CALL_INFO* bridge, bool mixedResult = false);
+                            CORINFO_CALL_INFO* bridge, bool mixedResult = false, bool mixedArgs = false);
     bool impGetMixedSoaOrdinaryCall(const BYTE* call, const CORINFO_CALL_INFO& bridge, CORINFO_CALL_INFO* ordinary);
     void impRequireLogicalSoaRef(unsigned array);
     GenTreeCall* impBuildSoaRefBridgeCall(const CORINFO_CALL_INFO& bridge, unsigned array, unsigned index,
                                           GenTree* receiver, GenTree* value, bool isCallvirt,
-                                          const SoaRefOperand* second = nullptr);
+                                          const SoaRefOperand* second = nullptr, unsigned raw = BAD_VAR_NUM);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);

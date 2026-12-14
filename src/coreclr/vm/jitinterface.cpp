@@ -5029,12 +5029,13 @@ MethodDesc* GetSoaRefStubSource(MethodDesc* method)
     return method->AsDynamicMethodDesc()->GetILStubResolver()->GetStubTargetMethodDesc();
 }
 
-MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration, bool mixedResult)
+MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration, bool mixedResult, bool mixedArgs)
 {
     STANDARD_VM_CONTRACT;
     bool returnsRef;
     TypeHandle element = GetSoaRefEntryElement(original, &returnsRef, dispatchDeclaration);
-    if (element.IsNull() || (mixedResult && (!returnsRef || !original->IsStatic() || dispatchDeclaration)))
+    if (element.IsNull() || (mixedResult && (!returnsRef || !original->IsStatic() || dispatchDeclaration)) ||
+        (mixedArgs && (returnsRef || !original->IsStatic() || dispatchDeclaration)))
         return nullptr;
 
     LoaderAllocator* allocator = original->GetLoaderAllocator();
@@ -5046,7 +5047,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     };
     CacheKey key{};
     key.m_cbSizeOfBlob = sizeof(key);
-    key.tag = static_cast<UINT_PTR>(mixedResult ? 0x534F415F524F5753ull : 0x534F415F524F5752ull);
+    key.tag = static_cast<UINT_PTR>(0x534F415F524F5750ull | (mixedResult ? 1 : 0) | (mixedArgs ? 2 : 0));
     key.original = original;
     ILStubHashBlob* blob = reinterpret_cast<ILStubHashBlob*>(&key);
     if (MethodDesc* found = cache->LookupStubMethodDesc(blob))
@@ -5063,10 +5064,12 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         extraArg = sourceSig.GetLastTypeHandleThrowing();
     }
     const bool hasSecondRef = !extraArg.IsNull() && extraArg.IsByRef();
+    if (mixedArgs && !hasSecondRef)
+        return nullptr;
     const unsigned physicalExtraArgs = extraArg.IsNull() ? 0 : (hasSecondRef ? 2 : 1);
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0) + physicalExtraArgs + mixedResult);
+    sig.AppendData((returnsRef ? 3 : 2) + (hasReceiver ? 1 : 0) + physicalExtraArgs + mixedResult + 2 * mixedArgs);
     if (returnsRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
@@ -5092,11 +5095,23 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
     sig.AppendPointer(array.AsPtr());
     sig.AppendElementType(ELEMENT_TYPE_I);
+    if (mixedArgs)
+    {
+        sig.AppendElementType(ELEMENT_TYPE_BYREF);
+        sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+        sig.AppendPointer(element.AsPtr());
+    }
     if (hasSecondRef)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
         sig.AppendPointer(array.AsPtr());
         sig.AppendElementType(ELEMENT_TYPE_I);
+        if (mixedArgs)
+        {
+            sig.AppendElementType(ELEMENT_TYPE_BYREF);
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(element.AsPtr());
+        }
     }
     else if (!extraArg.IsNull())
     {
@@ -5782,7 +5797,8 @@ void CEEInfo::getCallInfo(
         if (canDispatch)
         {
             const bool mixedResult = (flags & CORINFO_CALLINFO_SOA_MIXED_RESULT) != 0;
-            if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct, mixedResult))
+            const bool mixedArgs = (flags & CORINFO_CALLINFO_SOA_MIXED_ARGS) != 0;
+            if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct, mixedResult, mixedArgs))
             {
                 const bool needsNullCheck = pResult->nullInstanceCheck;
                 *pResult = {};
@@ -5800,6 +5816,8 @@ void CEEInfo::getCallInfo(
                 AddSoaRefBridgeSigFlags(target, &pResult->sig);
                 if (mixedResult)
                     pResult->sig.flags |= CORINFO_SIGFLAG_SOA_MIXED_RESULT;
+                if (mixedArgs)
+                    pResult->sig.flags |= CORINFO_SIGFLAG_SOA_MIXED_ARGS;
             }
         }
     }
@@ -7902,6 +7920,8 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
                                   2 * ((args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0);
         if (args.numArgs == expected + 1 && (args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0)
             args.flags |= CORINFO_SIGFLAG_SOA_MIXED_RESULT;
+        if (args.numArgs == expected + 2 && (args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0)
+            args.flags |= CORINFO_SIGFLAG_SOA_MIXED_ARGS;
     }
 
     // Shared generic or static per-inst methods and shared methods on generic structs
