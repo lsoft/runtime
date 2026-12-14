@@ -6473,7 +6473,8 @@ bool Compiler::impGetSoaRefBridge(const BYTE* call, const BYTE* end, CORINFO_CLA
     const bool returnsRef = bridge->sig.numArgs == (hasReceiver ? 4u : 3u) && bridge->sig.retType == CORINFO_TYPE_CLASS;
     const bool returnsVoid = bridge->sig.numArgs == (hasReceiver ? 3u : 2u) && bridge->sig.retType == CORINFO_TYPE_VOID;
     if ((bridge->methodFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) == 0 ||
-        (bridge->accessAllowed != CORINFO_ACCESS_ALLOWED) || (bridge->kind != CORINFO_CALL) ||
+        (bridge->accessAllowed != CORINFO_ACCESS_ALLOWED) ||
+        (bridge->kind != CORINFO_CALL && (!hasReceiver || bridge->kind != CORINFO_VIRTUALCALL_LDVIRTFTN)) ||
         (bridge->sig.callConv != CORINFO_CALLCONV_DEFAULT) || (!returnsRef && !returnsVoid))
         return false;
 
@@ -7542,19 +7543,42 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
                         const unsigned callSize = 1 + sizeof(mdToken);
                         auto newBridgeCall = [&](var_types retType) {
                             impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref managed bridge call"));
-                            GenTreeCall* call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
+                            GenTree* receiver = nullptr;
+                            GenTreeCall* call;
                             if ((bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0)
                             {
-                                GenTree* receiver = impPopStack().val;
-                                if (bridge.nullInstanceCheck || *next == CEE_CALLVIRT)
+                                receiver = impPopStack().val;
+                                if (bridge.kind == CORINFO_VIRTUALCALL_LDVIRTFTN)
                                 {
-                                    unsigned temp = lvaGrabTemp(true DEBUGARG("SoA ref bridge receiver"));
+                                    unsigned temp = lvaGrabTemp(true DEBUGARG("SoA virtual bridge receiver"));
                                     impStoreToTemp(temp, receiver, CHECK_SPILL_ALL);
-                                    impAppendTree(gtNewNullCheck(gtNewLclvNode(temp, TYP_REF)), CHECK_SPILL_ALL,
-                                                  impCurStmtDI);
                                     receiver = gtNewLclvNode(temp, TYP_REF);
+                                    CORINFO_CLASS_HANDLE declaringType = reinterpret_cast<CORINFO_CLASS_HANDLE>(
+                                        reinterpret_cast<size_t>(bridge.contextHandle) & ~CORINFO_CONTEXTFLAGS_MASK);
+                                    GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
+                                        CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewLclvNode(temp, TYP_REF),
+                                        gtNewIconEmbMethHndNode(bridge.hMethod), gtNewIconEmbClsHndNode(declaringType));
+                                    unsigned target = lvaGrabTemp(true DEBUGARG("SoA virtual bridge target"));
+                                    impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
+                                    call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), retType, impCurStmtDI);
+                                }
+                                else
+                                {
+                                    if (bridge.nullInstanceCheck || *next == CEE_CALLVIRT)
+                                    {
+                                        unsigned temp = lvaGrabTemp(true DEBUGARG("SoA ref bridge receiver"));
+                                        impStoreToTemp(temp, receiver, CHECK_SPILL_ALL);
+                                        impAppendTree(gtNewNullCheck(gtNewLclvNode(temp, TYP_REF)), CHECK_SPILL_ALL,
+                                                      impCurStmtDI);
+                                        receiver = gtNewLclvNode(temp, TYP_REF);
+                                    }
+                                    call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
                                 }
                                 call->gtArgs.PushBack(this, NewCallArg::Primitive(receiver));
+                            }
+                            else
+                            {
+                                call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
                             }
                             call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(ref.array, TYP_REF)));
                             call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(ref.index, TYP_I_IMPL)));

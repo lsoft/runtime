@@ -567,6 +567,10 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // This is the static method descriptor describing the call.
     // It is not the destination of the call, which we must compute.
+    MethodDesc* soaStatic = GetSoaRefStubSource(pStaticMD);
+    if (soaStatic != nullptr)
+        pStaticMD = soaStatic;
+
     TypeHandle staticTH = TypeHandle::FromPtr(classHnd);
 
     if (staticTH.IsNull())
@@ -593,6 +597,12 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         MethodDesc* pTargetMD = pStaticMD->IsVtableMethod()
             ? pStaticMD->GetMethodDescOfVirtualizedCode(&objRef, pMTObjRef, staticTH)
             : pStaticMD;
+        if (soaStatic != nullptr)
+        {
+            pTargetMD = GetOrCreateSoaRefBridge(pTargetMD);
+            if (pTargetMD == nullptr)
+                COMPlusThrow(kPlatformNotSupportedException);
+        }
         // A GC in the target's prestub may scan its signature.
         pTargetMD->PrepareForUseAsACallTargetOfANativeImage();
         addr = pTargetMD->GetMultiCallableAddrOfCode();

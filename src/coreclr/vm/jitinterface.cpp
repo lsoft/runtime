@@ -257,8 +257,6 @@ void CEEInfo::GetTypeContext(const CORINFO_SIG_INST *info, SigTypeContext *pType
         pTypeContext);
 }
 
-static MethodDesc* GetSoaRefStubSource(MethodDesc* method);
-
 MethodDesc* CEEInfo::GetMethodFromContext(CORINFO_CONTEXT_HANDLE context)
 {
     LIMITED_METHOD_CONTRACT;
@@ -4943,13 +4941,15 @@ static bool SoaRefBridgeEnabled()
 #endif
 }
 
-static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr)
+static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
 {
     STANDARD_VM_CONTRACT;
-    if (!SoaRefBridgeEnabled() || !method->IsIL() || method->ContainsGenericVariables() ||
+    const bool abstractDeclaration = dispatchDeclaration && method->IsAbstract() && method->IsVtableMethod();
+    if (!SoaRefBridgeEnabled() || (!method->IsIL() && !abstractDeclaration) || method->ContainsGenericVariables() ||
         method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg() ||
         method->IsSynchronized() || method->IsClassConstructor() ||
-        (!method->IsStatic() && (method->GetMethodTable()->IsValueType() || method->GetMethodTable()->IsInterface())) ||
+        (!method->IsStatic() && (method->GetMethodTable()->IsValueType() ||
+                                (!dispatchDeclaration && method->GetMethodTable()->IsInterface()))) ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
 
@@ -4968,16 +4968,19 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
         return TypeHandle();
 
-    COR_ILMETHOD* il = method->GetILHeader();
-    if (il == nullptr || COR_ILMETHOD_DECODER(il).EHCount() != 0)
-        return TypeHandle();
+    if (!dispatchDeclaration || !method->IsVtableMethod())
+    {
+        COR_ILMETHOD* il = method->GetILHeader();
+        if (il == nullptr || COR_ILMETHOD_DECODER(il).EHCount() != 0)
+            return TypeHandle();
+    }
 
     if (returnsRef != nullptr)
         *returnsRef = isRefResult;
     return element;
 }
 
-static MethodDesc* GetSoaRefStubSource(MethodDesc* method)
+MethodDesc* GetSoaRefStubSource(MethodDesc* method)
 {
     LIMITED_METHOD_CONTRACT;
     if (method == nullptr || !method->IsILStub() ||
@@ -4987,11 +4990,11 @@ static MethodDesc* GetSoaRefStubSource(MethodDesc* method)
     return method->AsDynamicMethodDesc()->GetILStubResolver()->GetStubTargetMethodDesc();
 }
 
-static MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original)
+MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration)
 {
     STANDARD_VM_CONTRACT;
     bool returnsRef;
-    TypeHandle element = GetSoaRefEntryElement(original, &returnsRef);
+    TypeHandle element = GetSoaRefEntryElement(original, &returnsRef, dispatchDeclaration);
     if (element.IsNull())
         return nullptr;
 
@@ -5693,24 +5696,30 @@ void CEEInfo::getCallInfo(
     }
 
     if ((flags & CORINFO_CALLINFO_SOA_ROW_REF) != 0 &&
-        pResult->accessAllowed == CORINFO_ACCESS_ALLOWED && pResult->kind == CORINFO_CALL &&
-        pResult->thisTransform == CORINFO_NO_THIS_TRANSFORM &&
-        (GetMethod(callerHandle)->GetMethodTable() == pMD->GetMethodTable() ||
-         (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0))
+        pResult->accessAllowed == CORINFO_ACCESS_ALLOWED && pResult->thisTransform == CORINFO_NO_THIS_TRANSFORM)
     {
-        MethodDesc* target = GetMethod(pResult->hMethod);
-        if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target))
+        const bool direct = pResult->kind == CORINFO_CALL;
+        MethodDesc* target = direct ? GetMethod(pResult->hMethod) : pMD;
+        const bool canDispatch = direct ?
+            (GetMethod(callerHandle)->GetMethodTable() == target->GetMethodTable() ||
+             (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0) :
+            ((flags & CORINFO_CALLINFO_CALLVIRT) != 0 && target->IsVtableMethod());
+        if (canDispatch)
         {
-            const bool needsNullCheck = pResult->nullInstanceCheck;
-            *pResult = {};
-            pResult->hMethod = (CORINFO_METHOD_HANDLE)bridge;
-            pResult->methodFlags = CORINFO_FLG_STATIC | CORINFO_FLG_DONT_INLINE | CORINFO_FLG_SOA_ROW_REF_BRIDGE;
-            if (!target->IsStatic())
-                pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
-            pResult->nullInstanceCheck = needsNullCheck;
-            pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
-            pResult->kind = CORINFO_CALL;
-            getMethodSigInternal(pResult->hMethod, &pResult->sig, nullptr, SK_NOT_CALLSITE);
+            if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct))
+            {
+                const bool needsNullCheck = pResult->nullInstanceCheck;
+                *pResult = {};
+                pResult->hMethod = (CORINFO_METHOD_HANDLE)bridge;
+                pResult->methodFlags = CORINFO_FLG_STATIC | CORINFO_FLG_DONT_INLINE | CORINFO_FLG_SOA_ROW_REF_BRIDGE;
+                if (!target->IsStatic())
+                    pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
+                pResult->nullInstanceCheck = needsNullCheck;
+                pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
+                pResult->kind = direct ? CORINFO_CALL : CORINFO_VIRTUALCALL_LDVIRTFTN;
+                pResult->contextHandle = direct ? nullptr : MAKE_CLASSCONTEXT(pResolvedToken->hClass);
+                getMethodSigInternal(pResult->hMethod, &pResult->sig, nullptr, SK_NOT_CALLSITE);
+            }
         }
     }
 
@@ -6627,7 +6636,7 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
         result |= CORINFO_FLG_EnC;
     }
 
-    if (!GetSoaRefEntryElement(pMD).IsNull())
+    if (!GetSoaRefEntryElement(pMD, nullptr, true).IsNull())
         result |= CORINFO_FLG_SOA_ROW_REF_ENTRY;
     if (MethodDesc* source = GetSoaRefStubSource(pMD))
     {
@@ -7642,7 +7651,10 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     {
         // The bootstrap IL is only a fail-closed stub. Import the source's IL and
         // metadata with the synthetic method's physical argument and result types.
-        COR_ILMETHOD_DECODER sourceBody(source->GetILHeader(), source->GetMDImport(), nullptr);
+        COR_ILMETHOD* sourceHeader = source->GetILHeader();
+        if (sourceHeader == nullptr)
+            ThrowHR(COR_E_INVALIDPROGRAM);
+        COR_ILMETHOD_DECODER sourceBody(sourceHeader, source->GetMDImport(), nullptr);
         if (sourceBody.Code == nullptr || sourceBody.EHCount() != 0)
             ThrowHR(COR_E_INVALIDPROGRAM);
         scopeHnd = GetScopeHandle(source);

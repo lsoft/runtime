@@ -60,6 +60,46 @@ internal sealed class FinalRowRefReceiver : IVirtualRowRef
     }
 }
 
+internal abstract class PolymorphicRowRef : IVirtualRowRef
+{
+    public int Calls;
+    public abstract ref Ticket Update(ref Ticket row);
+}
+
+internal sealed class AddingRowRef : PolymorphicRowRef
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public override ref Ticket Update(ref Ticket row)
+    {
+        Calls++;
+        row.Cost += 5;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ref row;
+    }
+}
+
+internal sealed class SubtractingRowRef : PolymorphicRowRef
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public override ref Ticket Update(ref Ticket row)
+    {
+        Calls++;
+        row.Cost -= 3;
+        return ref row;
+    }
+}
+
+internal sealed class UnsupportedRowRef : PolymorphicRowRef
+{
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.Synchronized)]
+    public override ref Ticket Update(ref Ticket row)
+    {
+        Calls++;
+        row.Cost = 0;
+        return ref row;
+    }
+}
+
 internal static class SoaRowRefSmoke
 {
     private static int captures;
@@ -173,6 +213,47 @@ internal static class SoaRowRefSmoke
             if (cross[1].Cost != replacement.Cost + 62 || receiver.Calls != 1)
                 return 25;
         }
+
+        PolymorphicRowRef add = new AddingRowRef();
+        PolymorphicRowRef subtract = new SubtractingRowRef();
+        if (CallRuntimeVirtual(cross, add, second: true) != replacement.Cost + 68 ||
+            CallRuntimeVirtual(cross, subtract, second: true) != replacement.Cost + 66 ||
+            CallRuntimeInterface(cross, add, second: true) != replacement.Cost + 72 ||
+            cross[1].Cost != replacement.Cost + 72 || add.Calls != 2 || subtract.Calls != 1)
+            return 26;
+
+        try
+        {
+            CallRuntimeVirtual(cross, null!, second: true);
+            return 27;
+        }
+        catch (NullReferenceException)
+        {
+            if (cross[1].Cost != replacement.Cost + 72)
+                return 28;
+        }
+
+        if (args.Length == 0)
+        {
+            var unsupported = new UnsupportedRowRef();
+            try
+            {
+                CallRuntimeVirtual(cross, unsupported, second: true);
+                return 29;
+            }
+            catch (PlatformNotSupportedException)
+            {
+                if (unsupported.Calls != 0 || cross[1].Cost != replacement.Cost + 72)
+                    return 30;
+            }
+        }
+
+        OrdinaryMutation ordinary = add.Update;
+        Ticket standalone = replacement;
+        ref Ticket ordinaryResult = ref ordinary(ref standalone);
+        ordinaryResult.Cost++;
+        if (standalone.Cost != replacement.Cost + 6 || add.Calls != 3)
+            return 31;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -433,6 +514,40 @@ internal static class SoaRowRefSmoke
         row.Cost++;
         return row.Cost;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallRuntimeVirtual(Ticket[] rows, PolymorphicRowRef receiver, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref receiver.Update(ref row);
+        ObserveFlow();
+        row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallRuntimeInterface(Ticket[] rows, IVirtualRowRef receiver, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref receiver.Update(ref row);
+        ObserveFlow();
+        row.Cost++;
+        return row.Cost;
+    }
+
+    private delegate ref Ticket OrdinaryMutation(ref Ticket row);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)
