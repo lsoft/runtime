@@ -4919,6 +4919,98 @@ static void getMethodSigInternal(
 /***********************************************************************/
 // return the address of a pointer to a callable stub that will do the
 // virtual or interface call
+static bool HasSoaRefMethodAttribute(MethodDesc* method, LPCUTF8 attribute)
+{
+    STANDARD_VM_CONTRACT;
+#if defined(TARGET_WINDOWS) && defined(TARGET_AMD64)
+    static const bool enabled = []()
+    {
+        WCHAR value[2];
+        return GetEnvironmentVariableW(W("DOTNET_ExperimentalSoa"), value, ARRAY_SIZE(value)) == 1 &&
+               value[0] == W('1');
+    }();
+    if (!enabled || g_pConfig->ReadyToRun())
+        return false;
+#else
+    return false;
+#endif
+
+    if (!method->IsIL() || !method->IsStatic() || method->HasClassOrMethodInstantiation() ||
+        !IsMdPrivate(method->GetAttrs()) || !method->IsNotInline() || method->IsSynchronized())
+        return false;
+
+    const void* data;
+    ULONG size;
+    return method->GetMDImport()->GetCustomAttributeByName(method->GetMemberDef(), attribute, &data, &size) == S_OK;
+}
+
+static constexpr LPCUTF8 SoaRefEntryAttribute = "SoaPrototype.ManagedRowRefAttribute";
+static constexpr LPCUTF8 SoaRefBridgeAttribute = "SoaPrototype.ManagedRowRefBridgeAttribute";
+static constexpr char SoaRefBridgeSuffix[] = "_SoaBridge";
+
+static bool HasSoaRefBridgeSignature(MethodDesc* original, MethodDesc* bridge)
+{
+    STANDARD_VM_CONTRACT;
+    MetaSig source(original);
+    MetaSig target(bridge);
+    if (source.NumFixedArgs() != 1 || target.NumFixedArgs() != 3 || source.IsVarArg() || target.IsVarArg())
+        return false;
+
+    TypeHandle refResult = source.GetRetTypeHandleThrowing();
+    source.NextArg();
+    if (!refResult.IsByRef() || source.GetLastTypeHandleThrowing() != refResult)
+        return false;
+
+    TypeHandle array = target.GetRetTypeHandleThrowing();
+    target.NextArg();
+    if (!array.IsArray() || array.GetSignatureCorElementType() != ELEMENT_TYPE_SZARRAY ||
+        array.GetArrayElementTypeHandle() != refResult.GetTypeParam() || target.GetLastTypeHandleThrowing() != array)
+        return false;
+    TypeHandle element = array.GetArrayElementTypeHandle();
+    if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
+        return false;
+
+    target.NextArg();
+    if (target.GetLastTypeHandleThrowing().GetSignatureCorElementType() != ELEMENT_TYPE_I)
+        return false;
+    target.NextArg();
+    TypeHandle outIndex = target.GetLastTypeHandleThrowing();
+    return outIndex.IsByRef() && outIndex.GetTypeParam().GetSignatureCorElementType() == ELEMENT_TYPE_I;
+}
+
+static MethodDesc* FindSoaRefBridge(MethodDesc* original)
+{
+    STANDARD_VM_CONTRACT;
+    if (!HasSoaRefMethodAttribute(original, SoaRefEntryAttribute))
+        return nullptr;
+
+    StackSString name(SString::Utf8, original->GetName());
+    name.AppendUTF8(SoaRefBridgeSuffix);
+    MethodDesc* bridge = MemberLoader::FindMethodByName(original->GetMethodTable(), name.GetUTF8());
+    if (bridge == nullptr || bridge->GetMethodTable() != original->GetMethodTable() ||
+        !HasSoaRefMethodAttribute(bridge, SoaRefBridgeAttribute) || !HasSoaRefBridgeSignature(original, bridge))
+        return nullptr;
+
+    return bridge;
+}
+
+static MethodDesc* FindSoaRefOriginal(MethodDesc* bridge)
+{
+    STANDARD_VM_CONTRACT;
+    if (!HasSoaRefMethodAttribute(bridge, SoaRefBridgeAttribute))
+        return nullptr;
+
+    LPCUTF8 name = bridge->GetName();
+    const size_t size = strlen(name);
+    const size_t suffixSize = sizeof(SoaRefBridgeSuffix) - 1;
+    if (size <= suffixSize || strcmp(name + size - suffixSize, SoaRefBridgeSuffix) != 0)
+        return nullptr;
+
+    StackSString sourceName(SString::Utf8, name, static_cast<COUNT_T>(size - suffixSize));
+    MethodDesc* original = MemberLoader::FindMethodByName(bridge->GetMethodTable(), sourceName.GetUTF8());
+    return original != nullptr && FindSoaRefBridge(original) == bridge ? original : nullptr;
+}
+
 void CEEInfo::getCallInfo(
             CORINFO_RESOLVED_TOKEN * pResolvedToken,
             CORINFO_RESOLVED_TOKEN * pConstrainedResolvedToken,
@@ -4938,6 +5030,21 @@ void CEEInfo::getCallInfo(
 
     MethodDesc* pMD = (MethodDesc *)pResolvedToken->hMethod;
     TypeHandle th(pResolvedToken->hClass);
+
+    CORINFO_RESOLVED_TOKEN soaBridgeToken;
+    if ((flags & CORINFO_CALLINFO_SOA_ROW_REF) != 0 &&
+        GetMethod(callerHandle)->GetMethodTable() == pMD->GetMethodTable())
+    {
+        MethodDesc* bridge = FindSoaRefBridge(pMD);
+        if (bridge != nullptr)
+        {
+            soaBridgeToken = *pResolvedToken;
+            soaBridgeToken.token = bridge->GetMemberDef();
+            soaBridgeToken.hMethod = (CORINFO_METHOD_HANDLE)bridge;
+            pResolvedToken = &soaBridgeToken;
+            pMD = bridge;
+        }
+    }
 
     _ASSERTE(pMD);
     _ASSERTE((size_t(pMD) & 0x1) == 0);
@@ -6464,6 +6571,11 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
         result |= CORINFO_FLG_EnC;
     }
 
+    if (HasSoaRefMethodAttribute(pMD, SoaRefEntryAttribute))
+        result |= CORINFO_FLG_SOA_ROW_REF_ENTRY;
+    if (FindSoaRefOriginal(pMD) != nullptr)
+        result |= CORINFO_FLG_SOA_ROW_REF_BRIDGE;
+
     if (pMD->IsSharedByGenericInstantiations())
     {
         result |= CORINFO_FLG_SHAREDINST;
@@ -7454,6 +7566,23 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     STANDARD_VM_CONTRACT;
     _ASSERTE(ftn != NULL);
     _ASSERTE(methInfo != NULL);
+
+    if (ilFtn == ftn && header != nullptr)
+    {
+        // Keep the companion MethodDesc and signature, but give its JIT compilation
+        // the ordinary method's IL. Both definitions are in the same declaring type.
+        MethodDesc* source = FindSoaRefOriginal(ftn);
+        if (source != nullptr)
+        {
+            COR_ILMETHOD* sourceHeader = source->GetILHeader();
+            if (sourceHeader == nullptr)
+                ThrowHR(COR_E_BADIMAGEFORMAT);
+            COR_ILMETHOD_DECODER sourceBody(sourceHeader, source->GetMDImport(), nullptr);
+            if (sourceBody.Code == nullptr || sourceBody.EHCount() != 0)
+                ThrowHR(COR_E_INVALIDPROGRAM);
+            *header = sourceBody;
+        }
+    }
 
     methInfo->ftn        = (CORINFO_METHOD_HANDLE)ftn;
     methInfo->regionKind = CORINFO_REGION_JIT;

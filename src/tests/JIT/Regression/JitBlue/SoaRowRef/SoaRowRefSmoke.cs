@@ -5,6 +5,12 @@ namespace SoaPrototype
 {
     [AttributeUsage(AttributeTargets.Field)]
     internal sealed class SoaAttribute : Attribute;
+
+    [AttributeUsage(AttributeTargets.Method)]
+    internal sealed class ManagedRowRefAttribute : Attribute;
+
+    [AttributeUsage(AttributeTargets.Method)]
+    internal sealed class ManagedRowRefBridgeAttribute : Attribute;
 }
 
 internal struct Ticket
@@ -22,6 +28,8 @@ internal struct Ticket
 internal static class SoaRowRefSmoke
 {
     private static int captures;
+    private static int bridgeCallbacks;
+    private static Ticket[] bridgeOtherRows = null;
 
     public static int Main(string[] args)
     {
@@ -52,6 +60,60 @@ internal static class SoaRowRefSmoke
         if (ForwardThroughAccessors(flow, second: true) != replacement.Cost + 29 ||
             flow[1].Cost != replacement.Cost + 27 || flow[1].Id != replacement.Id + 200)
             return 12;
+
+        if (CallAcrossFrame(flow, second: true) != replacement.Cost + 43 ||
+            flow[1].Cost != replacement.Cost + 43 || flow[1].Id != replacement.Id + 203 ||
+            bridgeCallbacks != 1)
+            return 13;
+
+        bool expectAos = args.Length != 0 && args[0] == "expect-aos";
+        try
+        {
+            Rewrite_SoaBridge(flow, flow.Length, out _);
+            return 14;
+        }
+        catch (PlatformNotSupportedException) when (expectAos)
+        {
+        }
+        catch (IndexOutOfRangeException) when (!expectAos)
+        {
+        }
+        if (bridgeCallbacks != 1)
+            return 15;
+
+        if (!expectAos)
+        {
+            try
+            {
+                Rewrite_SoaBridge(null!, 0, out _);
+                return 16;
+            }
+            catch (NullReferenceException)
+            {
+                if (bridgeCallbacks != 1)
+                    return 17;
+            }
+        }
+
+        try
+        {
+            var other = new Ticket[2];
+            other[0] = initial;
+            other[1] = replacement;
+            bridgeOtherRows = other;
+            long previous = flow[0].Cost;
+            if (CallAcrossFrame(flow, second: false) != replacement.Cost + 3 ||
+                flow[0].Cost != previous + 13 || other[0].Cost != initial.Cost ||
+                other[1].Cost != replacement.Cost + 3)
+                return 18;
+        }
+        finally
+        {
+            bridgeOtherRows = null;
+        }
+
+        if (CallWithOrdinaryRef(initial, twice: true) != initial.Cost + 26)
+            return 19;
 #endif
 
         WriteTwoFields(rows, 2, 47);
@@ -180,6 +242,64 @@ internal static class SoaRowRefSmoke
     private static Ticket ReadRow(ref Ticket row) => row;
     private static void WriteCost(ref Ticket row, long cost) => row.Cost = cost;
     private static void WriteRow(ref Ticket row, Ticket value) => row = value;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallAcrossFrame(Ticket[] rows, bool second)
+    {
+        ref Ticket row = ref rows[0];
+        ObserveFlow();
+        if (second)
+        {
+            row = ref rows[1];
+            ObserveFlow();
+        }
+        row = ref Rewrite(ref row);
+        ObserveFlow();
+        row.Cost += 3;
+        return row.Cost;
+    }
+
+    [SoaPrototype.ManagedRowRef]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket Rewrite(ref Ticket row)
+    {
+        bridgeCallbacks++;
+        row.Cost += 13;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Id += 3;
+        var other = bridgeOtherRows;
+        if (other != null)
+        {
+            ref Ticket redirected = ref other[0];
+            ObserveFlow();
+            if (other.Length > 1)
+            {
+                redirected = ref other[1];
+                ObserveFlow();
+            }
+            return ref redirected;
+        }
+        return ref row;
+    }
+
+    [SoaPrototype.ManagedRowRefBridge]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket[] Rewrite_SoaBridge(Ticket[] array, nint index, out nint resultIndex) =>
+        throw new PlatformNotSupportedException();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithOrdinaryRef(Ticket value, bool twice)
+    {
+        ref Ticket row = ref value;
+        ObserveFlow();
+        if (twice)
+        {
+            row = ref Rewrite(ref row);
+            ObserveFlow();
+        }
+        row = ref Rewrite(ref row);
+        return row.Cost;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteTwoFields(Ticket[] rows, int index, long value)

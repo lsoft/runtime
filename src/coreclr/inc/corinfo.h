@@ -777,8 +777,8 @@ enum CorInfoFlag
     CORINFO_FLG_CONSTRUCTOR           = 0x00800000, // This method is an instance or type initializer
     CORINFO_FLG_AGGRESSIVE_OPT        = 0x01000000, // The method may contain hot code and should be aggressively optimized if possible
     CORINFO_FLG_DISABLE_TIER0_FOR_LOOPS = 0x02000000, // Indicates that tier 0 JIT should not be used for a method that contains a loop
-//  CORINFO_FLG_UNUSED                = 0x04000000,
-//  CORINFO_FLG_UNUSED                = 0x08000000,
+    CORINFO_FLG_SOA_ROW_REF_ENTRY      = 0x04000000, // prototype method eligible for a specialized row-ref entry
+    CORINFO_FLG_SOA_ROW_REF_BRIDGE     = 0x08000000, // prototype companion entry compiled from the original IL
     CORINFO_FLG_DONT_INLINE           = 0x10000000, // The method should not be inlined
     CORINFO_FLG_DONT_INLINE_CALLER    = 0x20000000, // The method should not be inlined, nor should its callers. It cannot be tail called.
 //  CORINFO_FLG_UNUSED                = 0x40000000,
@@ -1456,7 +1456,7 @@ enum CORINFO_CALLINFO_FLAGS
     CORINFO_CALLINFO_DISALLOW_STUB  = 0x0008,   // Do not use a stub for this call, even if it is a virtual call.
     CORINFO_CALLINFO_SECURITYCHECKS = 0x0010,   // Perform security checks.
     CORINFO_CALLINFO_LDFTN          = 0x0020,   // Resolving target of LDFTN
-    // UNUSED                       = 0x0040,
+    CORINFO_CALLINFO_SOA_ROW_REF     = 0x0040,   // request the opted-in method's specialized companion entry
 };
 
 enum CorInfoIsAccessAllowedResult
