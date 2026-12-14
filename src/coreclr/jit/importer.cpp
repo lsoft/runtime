@@ -6544,7 +6544,8 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals()
 OPCODE Compiler::impMatchSoaRefAccessor(const BYTE* call, const BYTE* end,
                                       CORINFO_CLASS_HANDLE elementClass, bool setter, CORINFO_FIELD_INFO* field)
 {
-    if ((end - call < 1 + sizeof(mdToken)) || (*call != CEE_CALL))
+    if ((end - call < 1 + sizeof(mdToken)) || (*call != CEE_CALL) ||
+        opts.jitFlags->IsSet(JitFlags::JIT_FLAG_NO_INLINING))
         return CEE_NOP;
 
     CORINFO_RESOLVED_TOKEN methodToken;
@@ -6578,13 +6579,19 @@ OPCODE Compiler::impMatchSoaRefAccessor(const BYTE* call, const BYTE* end,
         (method.ILCode[0] != CEE_LDARG_0))
         return CEE_NOP;
 
+    auto recordAccessor = [&](OPCODE operation) {
+        info.compCompHnd->reportInliningDecision(info.compMethodHnd, callInfo.hMethod, INLINE_PASS,
+                                                 "SoA row reference accessor lowered at call site");
+        return operation;
+    };
+
     if (!setter && (method.ILCodeSize == 2) && (method.ILCode[1] == CEE_RET) && (sig.retType == CORINFO_TYPE_BYREF))
     {
         CORINFO_CLASS_HANDLE retPointee = nullptr;
         if ((sig.retTypeSigClass != nullptr) &&
             (info.compCompHnd->getChildType(sig.retTypeSigClass, &retPointee) == CORINFO_TYPE_VALUECLASS) &&
             (retPointee == elementClass))
-            return CEE_RET;
+            return recordAccessor(CEE_RET);
     }
 
     const unsigned operandOffset = setter ? 3 : 2;
@@ -6610,7 +6617,7 @@ OPCODE Compiler::impMatchSoaRefAccessor(const BYTE* call, const BYTE* end,
         rowToken.tokenType = CORINFO_TOKENKIND_Class;
         info.compCompHnd->resolveToken(&rowToken);
         return ((rowToken.hClass == elementClass) && (valueClass == elementClass) &&
-                (valueType == CORINFO_TYPE_VALUECLASS)) ? operation : CEE_NOP;
+                (valueType == CORINFO_TYPE_VALUECLASS)) ? recordAccessor(operation) : CEE_NOP;
     }
     if ((operation != (setter ? CEE_STFLD : CEE_LDFLD)) && (setter || operation != CEE_LDFLDA))
         return CEE_NOP;
@@ -6630,13 +6637,13 @@ OPCODE Compiler::impMatchSoaRefAccessor(const BYTE* call, const BYTE* end,
         return CEE_NOP;
 
     if (operation != CEE_LDFLDA)
-        return ((field->fieldType == valueType) && (field->structType == valueClass)) ? operation : CEE_NOP;
+        return ((field->fieldType == valueType) && (field->structType == valueClass)) ? recordAccessor(operation) : CEE_NOP;
 
     CORINFO_CLASS_HANDLE retPointee = nullptr;
     return ((sig.retType == CORINFO_TYPE_BYREF) && (sig.retTypeSigClass != nullptr) &&
             (info.compCompHnd->getChildType(sig.retTypeSigClass, &retPointee) == field->fieldType) &&
             ((field->fieldType != CORINFO_TYPE_VALUECLASS) || (retPointee == field->structType)))
-               ? operation : CEE_NOP;
+               ? recordAccessor(operation) : CEE_NOP;
 }
 
 void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs)
