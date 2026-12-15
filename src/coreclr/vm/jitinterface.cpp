@@ -4993,7 +4993,7 @@ static TypeHandle GetSoaArgumentElement(TypeHandle argument)
 
 static bool IsSoaStructArgument(TypeHandle argument)
 {
-    return !IsSoaRefValueArg(argument) && argument.IsValueType() && !argument.IsByRefLike();
+    return !IsSoaRefValueArg(argument) && argument.IsValueType();
 }
 
 static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
@@ -5006,7 +5006,7 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
     TypeHandle first = sig.GetLastTypeHandleThrowing();
     TypeHandle firstElement = GetSoaArgumentElement(first);
     TypeHandle result = sig.GetRetTypeHandleThrowing();
-    if (!firstElement.IsNull() && result.IsByRef() && result != first)
+    if (!firstElement.IsNull() && ((result.IsByRef() && result != first) || result.IsByRefLike()))
         return true;
     if (sig.NumFixedArgs() != 2)
         return false;
@@ -5015,7 +5015,7 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
     if (!firstElement.IsNull())
         return (second.IsByRef() && GetSoaArgumentElement(second).IsNull()) || IsSoaStructArgument(second);
     return !GetSoaArgumentElement(second).IsNull() &&
-           (first.IsByRef() || IsSoaStructArgument(first) || (result.IsByRef() && result != second));
+           (first.IsByRef() || IsSoaStructArgument(first) || (result.IsByRef() && result != second) || result.IsByRefLike());
 }
 
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
@@ -5082,7 +5082,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         TypeHandle resultElement = GetSoaArgumentElement(result);
         const bool refResult = !resultElement.IsNull();
         const bool ordinaryResult = sig.IsReturnTypeVoid() || result.IsByRef() || IsSoaRefValueArg(result) ||
-                                    (result.IsValueType() && !result.IsByRefLike());
+                                    result.IsValueType();
         if (!refResult && !ordinaryResult)
             return TypeHandle();
         if (IsSoaRefDelegateDeclaration(method) ||

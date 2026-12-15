@@ -8174,6 +8174,21 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
     unsigned numArgs = info.compArgsCount;
 
     const BYTE* soaRefStoreToken = nullptr;
+    auto physicalOrdinaryArgument = [&](unsigned arg) {
+        if (generalBridge)
+        {
+            if (bridgeHasReceiver && arg == 0)
+                return 0u;
+            const unsigned source = arg - bridgeHasReceiver;
+            if (source < generalCount && !generalRows[source].IsLogical())
+                return generalSlots[source].physical;
+        }
+        else if (bridgeHasReceiver && arg == 0)
+            return bridgeDummyReceiver ? bridgePhysicalRowArg + 2 : 0u;
+        else if (bridgeHasValueArg && arg == bridgeRowArg + !bridgeValueFirst)
+            return bridgeBoundValue ? 0u : bridgePhysicalRowArg + 2;
+        return static_cast<unsigned>(BAD_VAR_NUM);
+    };
     const SoaRefLocal* soaRefStore = nullptr;
     const BYTE* soaBridgeReturnToken = nullptr;
     const BYTE* soaRefSetterToken = nullptr;
@@ -8900,7 +8915,11 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 lclNum = getU1LittleEndian(codeAddr);
             STARG:
                 if (isSoaBridge)
-                    BADCODE("Reassignment of a SoA bridge argument");
+                {
+                    lclNum = physicalOrdinaryArgument(lclNum);
+                    if (lclNum == BAD_VAR_NUM)
+                        BADCODE("Reassignment of a logical SoA argument");
+                }
                 JITDUMP(" %u", lclNum);
 
                 if (compIsForInlining())
@@ -9233,7 +9252,11 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 lclNum = getU1LittleEndian(codeAddr);
             LDARGA:
                 if (isSoaBridge)
-                    BADCODE("Taking the address of a SoA bridge argument");
+                {
+                    lclNum = physicalOrdinaryArgument(lclNum);
+                    if (lclNum == BAD_VAR_NUM)
+                        BADCODE("Taking the address of a logical SoA argument");
+                }
                 JITDUMP(" %u", lclNum);
 
                 if (compIsForInlining())

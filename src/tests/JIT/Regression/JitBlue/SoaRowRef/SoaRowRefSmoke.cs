@@ -784,6 +784,12 @@ internal static class SoaRowRefSmoke
         SelectArrayGetter(rows, getterHolder, false).Cost += 5;
         SelectArrayGetter(rows, getterHolder, true).Cost += 7;
         UseRefField(rows, getterHolder);
+        Ticket[] returnedHolderRows = [initial];
+        var returnedHolderOrdinary = new TicketHolder { Value = initial };
+        UseReturnedRefHolder(returnedHolderRows, returnedHolderOrdinary, false);
+        UseReturnedRefHolder(returnedHolderRows, returnedHolderOrdinary, true);
+        if (returnedHolderRows[0].Cost != initial.Cost + 4 || returnedHolderOrdinary.Value.Cost != initial.Cost + 4)
+            throw new Exception("Returned ref holder did not preserve its ref field");
         Ticket[] fieldResultRows = [initial];
         SmallTicket[] smallResultRows = [new SmallTicket { Cost = initial.Cost }];
         var fieldResultHolder = new TicketHolder { Value = initial };
@@ -2053,6 +2059,29 @@ internal static class SoaRowRefSmoke
     {
         GC.KeepAlive(row.Id);
         return ref small[0];
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseReturnedRefHolder(Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        TicketRefField value = MakeRefHolder(ref row);
+        AdvanceWithHolder(ref row, value);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        value.Row.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static TicketRefField MakeRefHolder(ref Ticket row) => new TicketRefField { Row = ref row };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AdvanceWithHolder(ref Ticket row, TicketRefField value)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost++;
+        value.Row.Cost += 2;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
