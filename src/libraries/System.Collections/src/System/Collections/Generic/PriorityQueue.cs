@@ -53,6 +53,8 @@ namespace System.Collections.Generic
         /// </summary>
         private const int Log2Arity = 2;
 
+        private const int PriorityColumnMinCapacity = 1024;
+
 #if DEBUG
         static PriorityQueue()
         {
@@ -66,7 +68,7 @@ namespace System.Collections.Generic
         public PriorityQueue()
         {
             _comparer = InitializeComparer(null);
-            _nodes = new NodeStorage(0, UsePriorityColumn(_comparer));
+            _nodes = new NodeStorage(0, split: false);
         }
 
         /// <summary>
@@ -93,7 +95,7 @@ namespace System.Collections.Generic
         public PriorityQueue(IComparer<TPriority>? comparer)
         {
             _comparer = InitializeComparer(comparer);
-            _nodes = new NodeStorage(0, UsePriorityColumn(_comparer));
+            _nodes = new NodeStorage(0, split: false);
         }
 
         /// <summary>
@@ -113,7 +115,7 @@ namespace System.Collections.Generic
             ArgumentOutOfRangeException.ThrowIfNegative(initialCapacity);
 
             _comparer = InitializeComparer(comparer);
-            _nodes = new NodeStorage(initialCapacity, UsePriorityColumn(_comparer));
+            _nodes = new NodeStorage(initialCapacity, UsePriorityColumn(initialCapacity, _comparer));
         }
 
         /// <summary>
@@ -156,7 +158,7 @@ namespace System.Collections.Generic
 
             (TElement, TPriority)[] nodes = EnumerableHelpers.ToArray(items, out _size);
             _comparer = InitializeComparer(comparer);
-            _nodes = new NodeStorage(nodes, _size, UsePriorityColumn(_comparer));
+            _nodes = new NodeStorage(nodes, _size, UsePriorityColumn(nodes.Length, _comparer));
 
             if (_size > 1)
             {
@@ -425,7 +427,7 @@ namespace System.Collections.Generic
                     {
                         if (nodes.Length == i)
                         {
-                            Grow(i + 1);
+                            Grow(i + 1, i);
                             nodes = _nodes;
                         }
 
@@ -481,7 +483,7 @@ namespace System.Collections.Generic
                 {
                     if (nodes.Length == i)
                     {
-                        Grow(i + 1);
+                        Grow(i + 1, i);
                         nodes = _nodes;
                     }
 
@@ -615,14 +617,17 @@ namespace System.Collections.Generic
             int threshold = (int)(_nodes.Length * 0.9);
             if (_size < threshold)
             {
-                _nodes.Resize(_size);
+                _nodes.Resize(_size, _size, _size >= PriorityColumnMinCapacity && _nodes.Rows is null);
             }
         }
 
         /// <summary>
         /// Grows the priority queue to match the specified min capacity.
         /// </summary>
-        private void Grow(int minCapacity)
+        private void Grow(int minCapacity) => Grow(minCapacity, _size);
+
+        // Bulk enqueue into an empty queue keeps the number of initialized nodes in a local until heapify.
+        private void Grow(int minCapacity, int initializedCount)
         {
             Debug.Assert(_nodes.Length < minCapacity);
 
@@ -642,7 +647,7 @@ namespace System.Collections.Generic
             // Capacities exceeding Array.MaxLength will be surfaced as OutOfMemoryException by Array.Resize.
             if (newcapacity < minCapacity) newcapacity = minCapacity;
 
-            _nodes.Resize(newcapacity);
+            _nodes.Resize(newcapacity, initializedCount, _nodes.Rows is null || UsePriorityColumn(newcapacity, _comparer));
         }
 
         /// <summary>
@@ -1058,8 +1063,8 @@ namespace System.Collections.Generic
             }
         }
 
-        private static bool UsePriorityColumn(IComparer<TPriority>? comparer) =>
-            comparer is null &&
+        private static bool UsePriorityColumn(int capacity, IComparer<TPriority>? comparer) =>
+            capacity >= PriorityColumnMinCapacity && comparer is null &&
             ((typeof(TPriority) == typeof(int) && Vector128.IsHardwareAccelerated) ||
              (typeof(TPriority) == typeof(long) && Vector256.IsHardwareAccelerated)) &&
             PriorityColumnSwitch.Enabled;
@@ -1118,8 +1123,19 @@ namespace System.Collections.Generic
                 }
             }
 
-            public void Resize(int capacity)
+            public void Resize(int capacity, int initializedCount, bool split)
             {
+                if (split != (_rows is null))
+                {
+                    var storage = new NodeStorage(capacity, split);
+                    for (int i = 0; i < initializedCount; i++)
+                        storage[i] = this[i];
+
+                    // Publish the new layout only after both allocation and copying succeed.
+                    this = storage;
+                    return;
+                }
+
                 if (_rows is not null)
                 {
                     Array.Resize(ref _rows, capacity);
