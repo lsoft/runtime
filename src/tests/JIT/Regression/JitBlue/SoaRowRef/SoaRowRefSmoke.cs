@@ -338,7 +338,7 @@ internal static class SoaRowRefSmoke
             CallOpenInstance(openInstance, closedB, closedRows) != initial.Cost + 46 ||
             closedA.Calls != 4 || closedB.Calls != 3)
             return 87;
-        CheckOpenVirtualDelegates(initial);
+        CheckOpenVirtualDelegates(initial, args.Length == 0);
         Ticket[] ordinaryDelegateResults = [initial];
         VoidMutation increment = IncrementThroughDelegate;
         VoidMutation twice = DoubleThroughDelegate;
@@ -1570,7 +1570,7 @@ internal static class SoaRowRefSmoke
     private static long CallOpenState(OpenStateMutation callback, object state, Ticket[] rows) =>
         callback(state, ref rows[0]).Cost;
 
-    private static void CheckOpenVirtualDelegates(Ticket initial)
+    private static void CheckOpenVirtualDelegates(Ticket initial, bool expectSoa)
     {
         var adding = new AddingRowRef();
         var subtracting = new SubtractingRowRef();
@@ -1603,6 +1603,22 @@ internal static class SoaRowRefSmoke
         if (CallOpenVirtualValue(openValue, subtracting, rows).Cost != initial.Cost + 10 ||
             rows[0].Cost != initial.Cost + 10)
             throw new Exception("Open virtual delegate lost its void or struct-returning invocation");
+        var holder = new TicketHolder { Value = initial };
+        if (CallMixedOpenVirtual(openClass, adding, rows, holder, false) != initial.Cost + 6 ||
+            CallMixedOpenVirtual(openClass, subtracting, rows, holder, true) != initial.Cost + 8 ||
+            holder.Value.Cost != initial.Cost + 6 || rows[0].Cost != initial.Cost + 8)
+            throw new Exception("Open virtual delegate lost its ordinary or split alias");
+        var unsupported = new UnsupportedRowRef();
+        try
+        {
+            if (CallOpenVirtual(openClass, unsupported, rows) != 1 || unsupported.Calls != 1 || expectSoa)
+                throw new Exception("Open virtual delegate used the wrong override path");
+        }
+        catch (PlatformNotSupportedException)
+        {
+            if (!expectSoa || unsupported.Calls != 0 || rows[0].Cost != initial.Cost + 8)
+                throw new Exception("Open virtual delegate entered the unsupported override");
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1611,6 +1627,18 @@ internal static class SoaRowRefSmoke
         ref Ticket row = ref callback(receiver, ref rows[0]);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         return ++row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallMixedOpenVirtual(OpenVirtualMutation callback, PolymorphicRowRef receiver,
+                                             Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        ref Ticket result = ref callback(receiver, ref row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ++result.Cost;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
