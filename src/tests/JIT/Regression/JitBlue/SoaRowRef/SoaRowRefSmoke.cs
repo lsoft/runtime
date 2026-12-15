@@ -1631,6 +1631,9 @@ internal static class SoaRowRefSmoke
         CheckShortArgumentList(ref deltas[0], ref left);
         if (deltas[0] != 14)
             throw new Exception("Short mixed argument list did not preserve its alias");
+        var argument = new ListValue { Deltas = deltas, Expected = 14, Increment = 8 };
+        if (ReadListValue(ref left, argument) != left.Cost + argument.Increment)
+            throw new Exception("Struct value argument did not survive the call");
         ref SmallTicket selected = ref SelectMiddle(ref left, ref middle, ref right);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         selected.Cost += 5;
@@ -1655,6 +1658,22 @@ internal static class SoaRowRefSmoke
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         if (row.Cost != 0)
             ++delta;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ReadListValue(ref Ticket row, ListValue value)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (value.Deltas[0] != value.Expected)
+            throw new Exception("Struct value argument lost its managed reference");
+        return row.Cost + value.Increment;
+    }
+
+    private struct ListValue
+    {
+        public int[] Deltas;
+        public int Expected;
+        public long Increment;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

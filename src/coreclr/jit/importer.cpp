@@ -6890,9 +6890,13 @@ unsigned Compiler::impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot*
                 strip(info.compCompHnd->getArgType(sig, args[slot + 1], nullptr)) != CORINFO_TYPE_NATIVEINT)
                 BADCODE("Invalid SoA bridge argument list");
         }
-        const bool ordinaryByref =
-            !row && strip(info.compCompHnd->getArgType(sig, args[slot], nullptr)) == CORINFO_TYPE_BYREF;
-        slots[logicalCount++] = {slot, element, ordinaryByref};
+        CORINFO_CLASS_HANDLE structClass = nullptr;
+        var_types ordinaryType = TYP_UNDEF;
+        if (!row)
+        {
+            ordinaryType = JITtype2varType(strip(info.compCompHnd->getArgType(sig, args[slot], &structClass)));
+        }
+        slots[logicalCount++] = {slot, element, structClass, ordinaryType};
         slot += row ? 3 : 1;
     }
     return logicalCount;
@@ -6954,7 +6958,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
                 return false;
             hasLogicalArgument = true;
         }
-        else if (entry.val->TypeIs(TYP_BYREF) != (slots[i].element != nullptr || slots[i].ordinaryByref))
+        else if (entry.val->TypeIs(TYP_BYREF) != (slots[i].element != nullptr || slots[i].ordinaryType == TYP_BYREF))
             return false;
     }
     if (!hasLogicalArgument && !arrayGetter)
@@ -6991,9 +6995,21 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     for (unsigned i = count; i > 0; i--)
     {
         const StackEntry entry = impPopStack();
-        if (slots[i - 1].element == nullptr)
+        const SoaArgumentSlot& slot = slots[i - 1];
+        if (slot.element == nullptr)
         {
-            call->gtArgs.PushFront(this, NewCallArg::Primitive(entry.val));
+            if (varTypeIsStruct(slot.ordinaryType))
+            {
+                GenTree* value = impNormStructVal(entry.val, CHECK_SPILL_ALL);
+                call->gtArgs.PushFront(this, NewCallArg::Struct(value, value->TypeGet(),
+                                                             typGetObjLayout(slot.structClass)));
+            }
+            else
+            {
+                GenTree* value = impImplicitR4orR8Cast(entry.val, slot.ordinaryType);
+                value = impImplicitIorI4Cast(value, slot.ordinaryType);
+                call->gtArgs.PushFront(this, NewCallArg::Primitive(value, slot.ordinaryType));
+            }
             continue;
         }
         const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand();

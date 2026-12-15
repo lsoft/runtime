@@ -4991,6 +4991,11 @@ static TypeHandle GetSoaArgumentElement(TypeHandle argument)
     return TypeHandle();
 }
 
+static bool IsSoaStructArgument(TypeHandle argument)
+{
+    return !IsSoaRefValueArg(argument) && argument.IsValueType() && !argument.IsByRefLike();
+}
+
 static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
 {
     if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(method))
@@ -5001,8 +5006,9 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
     TypeHandle first = sig.GetLastTypeHandleThrowing();
     sig.NextArg();
     TypeHandle second = sig.GetLastTypeHandleThrowing();
-    return first.IsByRef() && second.IsByRef() &&
-           (GetSoaArgumentElement(first).IsNull() != GetSoaArgumentElement(second).IsNull());
+    if (!GetSoaArgumentElement(first).IsNull())
+        return (second.IsByRef() && GetSoaArgumentElement(second).IsNull()) || IsSoaStructArgument(second);
+    return !GetSoaArgumentElement(second).IsNull() && (first.IsByRef() || IsSoaStructArgument(first));
 }
 
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
@@ -5091,7 +5097,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
                     firstElement = element;
                 slots += 2;
             }
-            else if (!IsSoaRefValueArg(arg))
+            else if (!IsSoaRefValueArg(arg) && !IsSoaStructArgument(arg))
                 return TypeHandle();
         }
         if (returnsRef != nullptr)
