@@ -596,7 +596,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         bridge->PrepareForUseAsACallTargetOfANativeImage();
         addr = bridge->GetMultiCallableAddrOfCode();
     }
-    else if (lookupKind == CORINFO_SOA_REF_OPEN_VIRTUAL_DECLARATION)
+    else if (lookupKind == CORINFO_SOA_REF_OPEN_VIRTUAL_DECLARATION ||
+             lookupKind == CORINFO_SOA_REF_OPEN_LIST_DECLARATION)
     {
         if (!objRef->GetMethodTable()->IsDelegate())
             COMPlusThrow(kPlatformNotSupportedException);
@@ -604,11 +605,12 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         if (!COMDelegate::HasSingleTarget(delegate) || delegate->GetTarget() != objRef ||
             delegate->GetMethodPtrAux() == (PCODE)NULL || delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
             COMPlusThrow(kPlatformNotSupportedException);
-        MethodDesc* declaration = COMDelegate::GetMethodDescForOpenVirtualDelegate(delegate);
-        if (declaration == nullptr || !declaration->IsVtableMethod())
+        const bool list = lookupKind == CORINFO_SOA_REF_OPEN_LIST_DECLARATION;
+        MethodDesc* declaration = COMDelegate::GetMethodDesc(objRef);
+        if (declaration == nullptr || declaration->IsStatic() || (!list && !declaration->IsVtableMethod()))
             COMPlusThrow(kPlatformNotSupportedException);
         GCX_PREEMP();
-        MethodDesc* bridge = GetOrCreateSoaRefBridge(declaration, true);
+        MethodDesc* bridge = GetOrCreateSoaRefBridge(declaration, true, false, false, false, false, list);
         if (bridge == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
         addr = reinterpret_cast<PCODE>(bridge);
@@ -648,7 +650,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             if (delegate->GetTarget() != objRef)
                 COMPlusThrow(kPlatformNotSupportedException);
             GCX_PREEMP();
-            MethodDesc* dispatcher = GetOrCreateSoaMulticastBridge(declaredBridge);
+            MethodDesc* dispatcher = GetOrCreateSoaDelegateDispatcher(declaredBridge, false);
             if (dispatcher == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);
             dispatcher->PrepareForUseAsACallTargetOfANativeImage();
@@ -751,6 +753,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
             MetaSig declaration(soaStatic);
             MetaSig actual(target);
+            const bool openList = openInstance && declaration.NumFixedArgs() > 2;
             if (actual.NumFixedArgs() + openInstance != declaration.NumFixedArgs() + boundStatic ||
                 actual.GetRetTypeHandleThrowing() != declaration.GetRetTypeHandleThrowing())
                 COMPlusThrow(kPlatformNotSupportedException);
@@ -758,7 +761,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             {
                 declaration.NextArg();
                 if (declaration.GetLastTypeHandleThrowing() != TypeHandle(target->GetMethodTable()) ||
-                    actual.NumFixedArgs() != 1)
+                    (!openList && actual.NumFixedArgs() != 1))
                     COMPlusThrow(kPlatformNotSupportedException);
             }
             if (boundStatic)
@@ -779,7 +782,12 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
                 (individualDelegate ? delegatePairLookup : MetaSig(declaredBridge).NumFixedArgs() >= 6);
             const bool mixedResult = delegatePair && declaration.GetRetTypeHandleThrowing().IsByRef();
             GCX_PREEMP();
-            if (openVirtual)
+            if (openList)
+            {
+                MethodDesc* bridge = individualDelegate ? GetOrCreateSoaRefBridge(soaStatic, true) : declaredBridge;
+                target = bridge == nullptr ? nullptr : GetOrCreateSoaDelegateDispatcher(bridge, true);
+            }
+            else if (openVirtual)
             {
                 MetaSig openSig(target);
                 openSig.NextArg();

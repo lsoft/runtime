@@ -5360,6 +5360,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, MethodDesc* bridge)
 {
     STANDARD_VM_CONTRACT;
+    if (bridge->AsDynamicMethodDesc()->GetILStubType() == DynamicMethodDesc::StubSoaRowRefList)
+        return GetOrCreateSoaRefBridge(target, false, false, false, false, false, true);
     CORINFO_SIG_INFO sig{};
     AddSoaRefBridgeSigFlags(declaration, &sig);
     if ((sig.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) != 0)
@@ -5372,7 +5374,21 @@ MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, 
     return GetOrCreateSoaRefBridge(target, false, (extra & 1) != 0, (extra & 2) != 0);
 }
 
-MethodDesc* GetOrCreateSoaMulticastBridge(MethodDesc* declaration)
+static void EmitSoaOpenDelegateDispatcher(ILCodeStream* code, MethodDesc* resolve, unsigned count, bool returnsVoid)
+{
+    DWORD target = code->NewLocal(ELEMENT_TYPE_I);
+    code->EmitLDARG(0);
+    code->EmitLDARG(1);
+    code->EmitCALL(code->GetToken(resolve), 2, 1);
+    code->EmitSTLOC(target);
+    for (unsigned i = 1; i < count; i++)
+        code->EmitLDARG(i);
+    code->EmitLDLOC(target);
+    code->EmitCALLI(TOKEN_ILSTUB_TARGET_SIG, count - 1, !returnsVoid);
+    code->EmitRET();
+}
+
+MethodDesc* GetOrCreateSoaDelegateDispatcher(MethodDesc* declaration, bool openDelegate)
 {
     STANDARD_VM_CONTRACT;
     LoaderAllocator* allocator = declaration->GetLoaderAllocator();
@@ -5384,14 +5400,15 @@ MethodDesc* GetOrCreateSoaMulticastBridge(MethodDesc* declaration)
     };
     CacheKey key{};
     key.m_cbSizeOfBlob = sizeof(key);
-    key.tag = static_cast<UINT_PTR>(0x534F414D554C5449ull);
+    key.tag = static_cast<UINT_PTR>(0x534F414D554C5448ull | (openDelegate ? 1u : 0u));
     key.declaration = declaration;
     ILStubHashBlob* blob = reinterpret_cast<ILStubHashBlob*>(&key);
     if (MethodDesc* cached = cache->LookupStubMethodDesc(blob))
         return cached;
 
     MethodTable* helpers = CoreLibBinder::GetClass(CLASS__VIRTUALDISPATCHHELPERS);
-    MethodDesc* prepare = MemberLoader::FindMethodByName(helpers, "PrepareSoaMulticast");
+    MethodDesc* prepare = MemberLoader::FindMethodByName(helpers,
+        openDelegate ? "ResolveSoaOpenDelegateListTarget" : "PrepareSoaMulticast");
     if (prepare == nullptr)
         return nullptr;
 
@@ -5420,51 +5437,58 @@ MethodDesc* GetOrCreateSoaMulticastBridge(MethodDesc* declaration)
     memcpy(const_cast<COR_SIGNATURE*>(stored), temporary, size);
     ILStubLinker linker(module, Signature(stored, size), &context, declaration, ILSTUB_LINKER_FLAG_NONE);
     ILCodeStream* code = linker.NewCodeStream(ILStubLinker::kDispatch);
-    TypeHandle intPtr(CoreLibBinder::GetClass(CLASS__INTPTR));
-    DWORD receivers = code->NewLocal(LocalDesc(ClassLoader::LoadArrayTypeThrowing(TypeHandle(g_pObjectClass))));
-    DWORD targets = code->NewLocal(LocalDesc(ClassLoader::LoadArrayTypeThrowing(intPtr)));
-    DWORD index = code->NewLocal(ELEMENT_TYPE_I4);
-    DWORD result = returnsVoid ? 0 : code->NewLocal(LocalDesc(physical.GetRetTypeHandleThrowing()));
-    ILCodeLabel* loop = code->NewCodeLabel();
+    if (openDelegate)
+        EmitSoaOpenDelegateDispatcher(code, prepare, count, returnsVoid);
+    else
+    {
+        TypeHandle intPtr(CoreLibBinder::GetClass(CLASS__INTPTR));
+        DWORD receivers = code->NewLocal(LocalDesc(ClassLoader::LoadArrayTypeThrowing(TypeHandle(g_pObjectClass))));
+        DWORD targets = code->NewLocal(LocalDesc(ClassLoader::LoadArrayTypeThrowing(intPtr)));
+        DWORD index = code->NewLocal(ELEMENT_TYPE_I4);
+        DWORD result = returnsVoid ? 0 : code->NewLocal(LocalDesc(physical.GetRetTypeHandleThrowing()));
+        ILCodeLabel* loop = code->NewCodeLabel();
 
-    // Prepare all targets before calling the first one. The invocation list is nonempty.
-    code->EmitLDARG(0);
-    code->EmitLDLOCA(receivers);
-    code->EmitCALL(code->GetToken(prepare), 2, 1);
-    code->EmitSTLOC(targets);
-    code->EmitLDC_I4(0);
-    code->EmitSTLOC(index);
-    code->EmitLabel(loop);
-    code->EmitLDLOC(receivers);
-    code->EmitLDLOC(index);
-    code->EmitLDELEM_REF();
-    for (unsigned i = 1; i < count; i++)
-        code->EmitLDARG(i);
-    code->EmitLDLOC(targets);
-    code->EmitLDLOC(index);
-    code->EmitLDELEMA(code->GetToken(intPtr));
-    code->EmitLDIND_I();
-    code->EmitCALLI(TOKEN_ILSTUB_TARGET_SIG, count, !returnsVoid);
-    if (!returnsVoid)
-        code->EmitSTLOC(result);
-    code->EmitLDLOC(index);
-    code->EmitLDC_I4(1);
-    code->EmitADD();
-    code->EmitDUP();
-    code->EmitSTLOC(index);
-    code->EmitLDLOC(targets);
-    code->EmitLDLEN();
-    code->EmitCONV_I4();
-    code->EmitBLT(loop);
-    code->EmitLDARG(0);
-    code->EmitCALL(METHOD__GC__KEEP_ALIVE, 1, 0);
-    if (!returnsVoid)
-        code->EmitLDLOC(result);
-    code->EmitRET();
+        // Prepare all targets before calling the first one. The invocation list is nonempty.
+        code->EmitLDARG(0);
+        code->EmitLDLOCA(receivers);
+        code->EmitCALL(code->GetToken(prepare), 2, 1);
+        code->EmitSTLOC(targets);
+        code->EmitLDC_I4(0);
+        code->EmitSTLOC(index);
+        code->EmitLabel(loop);
+        code->EmitLDLOC(receivers);
+        code->EmitLDLOC(index);
+        code->EmitLDELEM_REF();
+        for (unsigned i = 1; i < count; i++)
+            code->EmitLDARG(i);
+        code->EmitLDLOC(targets);
+        code->EmitLDLOC(index);
+        code->EmitLDELEMA(code->GetToken(intPtr));
+        code->EmitLDIND_I();
+        code->EmitCALLI(TOKEN_ILSTUB_TARGET_SIG, count, !returnsVoid);
+        if (!returnsVoid)
+            code->EmitSTLOC(result);
+        code->EmitLDLOC(index);
+        code->EmitLDC_I4(1);
+        code->EmitADD();
+        code->EmitDUP();
+        code->EmitSTLOC(index);
+        code->EmitLDLOC(targets);
+        code->EmitLDLEN();
+        code->EmitCONV_I4();
+        code->EmitBLT(loop);
+        code->EmitLDARG(0);
+        code->EmitCALL(METHOD__GC__KEEP_ALIVE, 1, 0);
+        if (!returnsVoid)
+            code->EmitLDLOC(result);
+        code->EmitRET();
+    }
 
+    const DWORD stubKind = openDelegate ? ILSTUB_SOA_OPEN_DELEGATE : ILSTUB_SOA_MULTICAST;
     MethodDesc* stub = ILStubCache::CreateAndLinkNewILStubMethodDesc(
-        allocator, declaration->GetMethodTable(), ILSTUB_SOA_MULTICAST, module, stored, size, &context, &linker);
-    stub->AsDynamicMethodDesc()->GetILStubResolver()->SetStubTargetMethodSig(stored, size);
+        allocator, declaration->GetMethodTable(), stubKind, module, stored, size, &context, &linker);
+    Signature target = openDelegate ? declaration->GetSignature() : Signature(stored, size);
+    stub->AsDynamicMethodDesc()->GetILStubResolver()->SetStubTargetMethodSig(target.GetRawSig(), target.GetRawSigLen());
     tracker.SuppressRelease();
     return cache->InsertStubMethodDesc(stub, blob);
 }

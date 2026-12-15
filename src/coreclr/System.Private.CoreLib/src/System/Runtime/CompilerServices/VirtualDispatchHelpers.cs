@@ -214,12 +214,21 @@ internal static unsafe partial class VirtualDispatchHelpers
     // This lookup returns the specialized declaration descriptor. The existing
     // virtual lookup then uses the explicit receiver to select the override.
     private const int SoaOpenVirtualDeclaration = 5;
+    private const int SoaOpenListDeclaration = 7;
 
     private static nint ResolveSoaOpenVirtualTarget(object callback, object receiver)
     {
         if (receiver is null)
             throw new NullReferenceException();
         nint declaration = ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref callback), SoaOpenVirtualDeclaration, 0);
+        return VirtualFunctionPointer(receiver, 0, declaration);
+    }
+
+    private static nint ResolveSoaOpenDelegateListTarget(object callback, object receiver)
+    {
+        if (receiver is null)
+            throw new NullReferenceException();
+        nint declaration = ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref callback), SoaOpenListDeclaration, 0);
         return VirtualFunctionPointer(receiver, 0, declaration);
     }
 

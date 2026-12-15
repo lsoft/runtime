@@ -80,12 +80,28 @@ internal abstract class PolymorphicRowRef : IVirtualRowRef
 {
     public int Calls;
     public abstract ref Ticket Update(ref Ticket row);
+    public virtual ref Ticket UpdateWithDelta(ref Ticket row, int delta)
+    {
+        row.Cost += delta;
+        return ref row;
+    }
+    public ref Ticket UpdateNonVirtual(ref Ticket row, int delta)
+    {
+        row.Cost += delta * 3;
+        return ref row;
+    }
     public virtual void Touch(ref Ticket row) => Update(ref row);
     public virtual Ticket Snapshot(ref Ticket row) => Update(ref row);
 }
 
 internal sealed class AddingRowRef : PolymorphicRowRef
 {
+    public override ref Ticket UpdateWithDelta(ref Ticket row, int delta)
+    {
+        row.Cost += delta * 2;
+        return ref row;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public override ref Ticket Update(ref Ticket row)
     {
@@ -131,6 +147,7 @@ internal static class SoaRowRefSmoke
     public static int Main(string[] args)
     {
         var initial = new Ticket { Id = 2, Date = new DateTime(2025, 1, 13), From = 3, To = 8, Cost = 11, Tax = 0.25m };
+        CheckReflectionRowRefs(initial);
 #if SOA_MANAGED_CALLI
         CheckManagedFunctionPointers(initial);
 #endif
@@ -1371,6 +1388,7 @@ internal static class SoaRowRefSmoke
     private delegate ref Ticket OpenInterfaceMutation(IVirtualRowRef receiver, ref Ticket row);
     private delegate void OpenVirtualVoid(PolymorphicRowRef receiver, ref Ticket row);
     private delegate Ticket OpenVirtualValue(PolymorphicRowRef receiver, ref Ticket row);
+    private delegate ref Ticket OpenListMutation(PolymorphicRowRef receiver, ref Ticket row, int delta);
     private delegate void VoidMutation(ref Ticket row);
     private delegate Ticket SnapshotMutation(ref Ticket row);
     private delegate ref Ticket PairMutation(ref Ticket left, ref SmallTicket right);
@@ -1625,6 +1643,16 @@ internal static class SoaRowRefSmoke
             CallMixedOpenVirtual(openClass, subtracting, rows, holder, true) != initial.Cost + 8 ||
             holder.Value.Cost != initial.Cost + 6 || rows[0].Cost != initial.Cost + 8)
             throw new Exception("Open virtual delegate lost its ordinary or split alias");
+        var virtualList = (OpenListMutation)typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.UpdateWithDelta))!
+            .CreateDelegate(typeof(OpenListMutation));
+        var nonVirtualList = (OpenListMutation)typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.UpdateNonVirtual))!
+            .CreateDelegate(typeof(OpenListMutation));
+        Ticket[] wideRows = [initial];
+        if (CallOpenList(virtualList, adding, wideRows) != initial.Cost + 5 ||
+            CallOpenList(virtualList, subtracting, wideRows) != initial.Cost + 8 ||
+            CallOpenList(nonVirtualList, adding, wideRows) != initial.Cost + 15 ||
+            CallOpenList(virtualList + nonVirtualList, adding, wideRows) != initial.Cost + 26)
+            throw new Exception("Open delegate argument list used the wrong receiver or row alias");
         var unsupported = new UnsupportedRowRef();
         try
         {
@@ -1654,6 +1682,14 @@ internal static class SoaRowRefSmoke
         if (useArray)
             row = ref rows[0];
         ref Ticket result = ref callback(receiver, ref row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ++result.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallOpenList(OpenListMutation callback, PolymorphicRowRef receiver, Ticket[] rows)
+    {
+        ref Ticket result = ref callback(receiver, ref rows[0], 2);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         return ++result.Cost;
     }
@@ -1944,6 +1980,37 @@ internal static class SoaRowRefSmoke
         result.Cost++;
     }
 #endif
+
+    private static void CheckReflectionRowRefs(Ticket initial)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Static;
+        Ticket[] rows = [default, initial];
+        var getter = typeof(SoaRowRefSmoke).GetMethod(nameof(ReturnRef), flags)!;
+        object[] args = [rows, 1];
+        object snapshot = getter.Invoke(null, args)!;
+        rows[1].Cost++;
+        if (!Matches((Ticket)snapshot, initial) || !Matches((Ticket)getter.Invoke(null, args)!, rows[1]))
+            throw new Exception("Reflection did not box the selected row value");
+        var nullGetter = typeof(SoaRowRefSmoke).GetMethod(nameof(ReturnNullRef), flags)!;
+        try
+        {
+            nullGetter.Invoke(null, [rows]);
+            throw new Exception("Reflection boxed a null ref");
+        }
+        catch (System.Reflection.TargetInvocationException e) when (e.InnerException is NullReferenceException)
+        {
+        }
+
+        var update = typeof(CrossTypeSoaRefCalls).GetMethod(nameof(CrossTypeSoaRefCalls.Mutate), flags)!;
+        object[] byrefs = [initial];
+        update.Invoke(null, byrefs);
+        if (((Ticket)byrefs[0]).Cost != initial.Cost + 17 || rows[1].Cost != initial.Cost + 1)
+            throw new Exception("Reflection did not copy the boxed ref argument back");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ReturnNullRef(Ticket[] rows) => ref Unsafe.NullRef<Ticket>();
 
     private static bool Matches(Ticket actual, Ticket expected) =>
         actual.Id == expected.Id && actual.Date == expected.Date && actual.From == expected.From &&

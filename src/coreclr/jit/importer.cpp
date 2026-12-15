@@ -10591,7 +10591,22 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
             case CEE_BRFALSE_S:
 
                 /* Pop the comparand (now there's a neat term) from the stack */
-                op1 = gtFoldExpr(impPopStack().val);
+                {
+                    const StackEntry entry = impPopStack();
+                    if (const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand())
+                    {
+                        GenTree* array = gtNewLclvNode(row->array, TYP_REF);
+                        op1 = gtNewOperNode(GT_NE, TYP_INT, array, gtNewNull());
+                        if (row->raw != BAD_VAR_NUM)
+                        {
+                            GenTree* raw = gtNewLclvNode(row->raw, TYP_BYREF);
+                            GenTree* rawNonNull = gtNewOperNode(GT_NE, TYP_INT, raw, gtNewZeroConNode(TYP_BYREF));
+                            op1 = gtNewOperNode(GT_OR, TYP_INT, op1, rawNonNull);
+                        }
+                    }
+                    else
+                        op1 = gtFoldExpr(entry.val);
+                }
 
                 type = op1->TypeGet();
 
