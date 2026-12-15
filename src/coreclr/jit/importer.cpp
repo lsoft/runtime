@@ -6960,9 +6960,71 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
     return true;
 }
 
+bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
+{
+    if (compIsForInlining() || impStackHeight() == 0 ||
+        (end - callCode < 1 + sizeof(mdToken)) || *callCode != CEE_CALL)
+        return false;
+    const SoaRefOperand* row = impStackTop().seTypeInfo.GetSoaRefOperand();
+    if (row == nullptr)
+        return false;
+
+    CORINFO_RESOLVED_TOKEN token;
+    impResolveToken(callCode + 1, &token, CORINFO_TOKENKIND_Method);
+    CORINFO_CALL_INFO ordinary;
+    eeGetCallInfo(&token, nullptr, CORINFO_CALLINFO_SECURITYCHECKS, &ordinary);
+    if ((ordinary.kind != CORINFO_CALL && ordinary.kind != CORINFO_CALL_CODE_POINTER) ||
+        ordinary.accessAllowed != CORINFO_ACCESS_ALLOWED || !ordinary.exactContextNeedsRuntimeLookup ||
+        (ordinary.methodFlags & CORINFO_FLG_STATIC) == 0 ||
+        ordinary.sig.numArgs != 1 ||
+        varTypeIsStruct(JITtype2varType(ordinary.sig.retType)))
+        return false;
+    CORINFO_CLASS_HANDLE arg = info.compCompHnd->getArgClass(&ordinary.sig, ordinary.sig.args);
+    CORINFO_CLASS_HANDLE element = nullptr;
+    if (arg == nullptr || info.compCompHnd->getChildType(arg, &element) != CORINFO_TYPE_VALUECLASS ||
+        element != row->elementClass)
+        return false;
+    const bool returnsRef = ordinary.sig.retType == CORINFO_TYPE_BYREF;
+    if (returnsRef && ordinary.sig.retTypeSigClass != arg)
+        return false;
+    bool runtimeLookup;
+    GenTree* method = impTokenToHandle(&token, &runtimeLookup);
+    if (!runtimeLookup || method == nullptr)
+        return false;
+
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA shared call operands"));
+    impPopStack(1);
+    if (row->raw != BAD_VAR_NUM)
+        impRequireLogicalSoaRef(row->array);
+    GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
+        CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewLclvNode(row->array, TYP_REF), method,
+        gtNewIconNode(CORINFO_SOA_REF_SHARED_METHOD, TYP_I_IMPL));
+    const unsigned target = lvaGrabTemp(true DEBUGARG("SoA shared method target"));
+    impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
+    const var_types type = returnsRef ? TYP_REF : JITtype2varType(ordinary.sig.retType);
+    GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), type, impCurStmtDI);
+    call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->array, TYP_REF)));
+    call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->index, TYP_I_IMPL)));
+    if (returnsRef)
+    {
+        // The exact runtime entry uses the array/index return convention.
+        CORINFO_CALL_INFO bridge{};
+        bridge.sig.flags = CORINFO_SIGFLAG_SOA_REF_RESULT;
+        auto* result = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
+            bridge, call, element, BAD_VAR_NUM, BAD_VAR_NUM, nullptr, nullptr, nullptr));
+        impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
+                       typeInfo(result));
+    }
+    else if (type == TYP_VOID)
+        impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
+    else
+        impPushOnStack(call, makeTypeInfo(ordinary.sig.retType, ordinary.sig.retTypeClass));
+    return true;
+}
+
 bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 {
-    if (impConsumeSoaArgumentList(callCode, end))
+    if (impConsumeSoaArgumentList(callCode, end) || impConsumeSharedSoaRefCall(callCode, end))
         return true;
     const unsigned depth = impStackHeight();
     if ((depth == 0 || impStackTop(0).seTypeInfo.GetSoaRefOperand() == nullptr) &&

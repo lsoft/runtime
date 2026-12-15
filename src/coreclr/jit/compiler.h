@@ -5884,6 +5884,7 @@ private:
                                      unsigned sourceArray, unsigned sourceRaw, const CORINFO_CALL_INFO* ordinary,
                                      GenTree* ordinaryReceiver, GenTree* ordinaryValue);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
+    bool impConsumeSharedSoaRefCall(const BYTE* call, const BYTE* end);
     struct SoaArgumentSlot
     {
         unsigned physical;

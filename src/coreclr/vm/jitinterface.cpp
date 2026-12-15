@@ -4982,11 +4982,25 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
 {
     STANDARD_VM_CONTRACT;
+    if (!SoaRefBridgeEnabled())
+        return TypeHandle();
+    const bool exactSharedEntry = method->IsStatic() && method->IsInstantiatingStub() &&
+                                  !method->GetMethodTable()->HasInstantiation();
+    if (exactSharedEntry)
+    {
+        Instantiation inst = method->GetMethodInstantiation();
+        for (DWORD i = 0; i < inst.GetNumArgs(); i++)
+        {
+            if (inst[i].IsCanonicalSubtype())
+                return TypeHandle();
+        }
+    }
     const bool abstractDeclaration = dispatchDeclaration && method->IsAbstract() && method->IsVtableMethod();
     const bool delegateDeclaration = dispatchDeclaration && IsSoaRefDelegateDeclaration(method);
-    if (!SoaRefBridgeEnabled() || (!method->IsIL() && !abstractDeclaration && !delegateDeclaration) ||
+    if ((!method->IsIL() && !abstractDeclaration && !delegateDeclaration) ||
         method->ContainsGenericVariables() ||
-        method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg() ||
+        (!exactSharedEntry &&
+         (method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg())) ||
         method->IsSynchronized() || method->IsClassConstructor() ||
         (!method->IsStatic() && (method->GetMethodTable()->IsValueType() ||
                                 (!dispatchDeclaration && method->GetMethodTable()->IsInterface()))) ||
@@ -5908,6 +5922,9 @@ void CEEInfo::getCallInfo(
         const bool isDelegate = IsSoaRefDelegateDeclaration(pMD);
         const bool direct = pResult->kind == CORINFO_CALL && !isDelegate;
         MethodDesc* target = direct ? GetMethod(pResult->hMethod) : pMD;
+        MethodDesc* declared = GetMethod(pResolvedToken->hMethod);
+        if (direct && declared->IsStatic() && declared->IsInstantiatingStub())
+            target = declared;
         const bool canDispatch = direct ?
             (GetMethod(callerHandle)->GetMethodTable() == target->GetMethodTable() ||
              (pResult->classFlags & CORINFO_FLG_BEFOREFIELDINIT) != 0) :

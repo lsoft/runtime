@@ -499,6 +499,25 @@ internal static class SoaRowRefSmoke
         ChangeSelectedArrayRow(pureLeft, pureRight);
         if (pureLeft[0].Cost != initial.Cost + 100 || !Matches(pureRight[0], replacement))
             return 73;
+        Ticket[] sharedGenericRows = [initial];
+        if (CallSharedGeneric(sharedGenericRows) != initial.Cost * 2 + 12 ||
+            sharedGenericRows[0].Cost != initial.Cost + 9)
+            return 88;
+        try
+        {
+            if (CallFromSharedGeneric<string>(sharedGenericRows) != initial.Cost + 12 ||
+                CallFromSharedGeneric<object>(sharedGenericRows) != initial.Cost + 18 ||
+                sharedGenericRows[0].Cost != initial.Cost + 18)
+                return 89;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            return 90;
+        }
+        if (CallSharedRefResult<string>(sharedGenericRows) != initial.Cost + 22 ||
+            CallSharedRefResult<object>(sharedGenericRows) != initial.Cost + 29 ||
+            sharedGenericRows[0].Cost != initial.Cost + 29)
+            return 91;
         foreach (bool useArray in new[] { false, true })
         {
             Ticket[] orderedRows = [initial];
@@ -1493,6 +1512,40 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeSelectedArrayRow(Ticket[] a, Ticket[] b) =>
         SelectRow(ref a[0], ref b[0]).Cost += 100;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallSharedGeneric(Ticket[] rows)
+    {
+        ref Ticket row = ref rows[0];
+        return UpdateSharedGeneric<string>(ref row) + UpdateSharedGeneric<object>(ref row);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallFromSharedGeneric<T>(Ticket[] rows) where T : class =>
+        UpdateSharedGeneric<T>(ref rows[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallSharedRefResult<T>(Ticket[] rows) where T : class
+    {
+        ref Ticket selected = ref ForwardShared<T>(ref rows[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ++selected.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ForwardShared<T>(ref Ticket row) where T : class
+    {
+        UpdateSharedGeneric<T>(ref row);
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UpdateSharedGeneric<T>(ref Ticket row) where T : class
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += typeof(T) == typeof(string) ? 3 : 6;
+        return row.Cost;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallWithLeadingValue(Ticket[] rows, TicketHolder holder, bool useArray)

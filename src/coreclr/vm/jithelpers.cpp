@@ -578,7 +578,16 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // A delegate's binding is not a property of its MethodTable. The managed
     // helper bypasses the type-based cache for the delegate sentinel.
-    if (soaStatic != nullptr && soaStatic->GetMethodTable()->IsDelegate() && COMDelegate::IsDelegateInvokeMethod(soaStatic))
+    if (reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) == CORINFO_SOA_REF_SHARED_METHOD)
+    {
+        GCX_PREEMP();
+        MethodDesc* target = GetOrCreateSoaRefBridge(pStaticMD);
+        if (target == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
+        target->PrepareForUseAsACallTargetOfANativeImage();
+        addr = target->GetMultiCallableAddrOfCode();
+    }
+    else if (soaStatic != nullptr && soaStatic->GetMethodTable()->IsDelegate() && COMDelegate::IsDelegateInvokeMethod(soaStatic))
     {
         DELEGATEREF delegate = (DELEGATEREF)objRef;
         if (reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) != CORINFO_SOA_REF_UNCACHED_DELEGATE ||
