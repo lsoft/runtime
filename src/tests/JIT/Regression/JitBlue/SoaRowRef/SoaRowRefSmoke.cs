@@ -807,6 +807,9 @@ internal static class SoaRowRefSmoke
             reboundHolder.Value.Cost != initial.Cost + 2)
             throw new Exception("Reassigning a ref parameter changed the original alias");
         CheckRefIdentity(reboundRows, reboundHolder);
+        UseReadonlyIdentity(in reboundRows[1]);
+        if (reboundRows[1].Cost != initial.Cost + 2)
+            throw new Exception("Readonly ref conversion lost the row alias");
         return rows[1].Cost == 117 && getterHolder.Value.Cost == initial.Cost + 9 ? 0 : 10;
     }
 
@@ -2045,6 +2048,14 @@ internal static class SoaRowRefSmoke
         if (useArray)
             return ref rows[1];
         return ref holder.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseReadonlyIdentity(in Ticket row)
+    {
+        ref Ticket mutable = ref Unsafe.AsRef(in row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        mutable.Cost++;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

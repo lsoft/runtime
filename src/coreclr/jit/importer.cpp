@@ -7153,6 +7153,14 @@ bool Compiler::impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end)
     if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_INTRINSIC) == 0)
         return false;
     const NamedIntrinsic intrinsic = lookupNamedIntrinsic(token.hMethod);
+    if (intrinsic == NI_SRCS_UNSAFE_AsRef)
+    {
+        if (impStackHeight() == 0 || impStackTop().seTypeInfo.GetSoaRefOperand() == nullptr)
+            return false;
+        CORINFO_SIG_INFO sig;
+        info.compCompHnd->getMethodSig(token.hMethod, &sig);
+        return sig.numArgs == 1 && strip(info.compCompHnd->getArgType(&sig, sig.args, nullptr)) == CORINFO_TYPE_BYREF;
+    }
     if (intrinsic != NI_SRCS_UNSAFE_AreSame && intrinsic != NI_SRCS_UNSAFE_IsNullRef)
         return false;
 
