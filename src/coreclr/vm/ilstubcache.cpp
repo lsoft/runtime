@@ -147,6 +147,7 @@ namespace
             case DynamicMethodDesc::StubAsyncResume:        return "IL_STUB_AsyncResume";
             case DynamicMethodDesc::StubSoaRowRef:           return "IL_STUB_SoaRowRef";
             case DynamicMethodDesc::StubSoaMulticast:        return "IL_STUB_SoaMulticast";
+            case DynamicMethodDesc::StubSoaRowRefList:       return "IL_STUB_SoaRowRefList";
             default:
                 UNREACHABLE_MSG("Unknown stub type");
         }
@@ -278,6 +279,11 @@ MethodDesc* ILStubCache::CreateNewMethodDesc(LoaderHeap* pCreationHeap, MethodTa
     if (dwStubFlags == ILSTUB_SOA_MULTICAST)
     {
         pMD->SetILStubType(DynamicMethodDesc::StubSoaMulticast);
+    }
+    else
+    if (dwStubFlags == ILSTUB_SOA_ROW_REF_LIST)
+    {
+        pMD->SetILStubType(DynamicMethodDesc::StubSoaRowRefList);
     }
     else
 #ifdef FEATURE_COMINTEROP

@@ -563,13 +563,15 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
     GCPROTECT_BEGIN(objRef);
 
     const UINT_PTR lookupKind = reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr());
-    if (objRef == NULL && lookupKind != CORINFO_SOA_REF_SHARED_ORDINARY_METHOD && lookupKind != CORINFO_SOA_REF_SHARED_METHOD)
+    const bool calliLookup = lookupKind == CORINFO_SOA_REF_MANAGED_CALLI;
+    if (objRef == NULL && !calliLookup && lookupKind != CORINFO_SOA_REF_SHARED_ORDINARY_METHOD &&
+        lookupKind != CORINFO_SOA_REF_SHARED_METHOD)
         COMPlusThrow(kNullReferenceException);
 
     // This is the static method descriptor describing the call.
     // It is not the destination of the call, which we must compute.
     MethodDesc* declaredBridge = pStaticMD;
-    MethodDesc* soaStatic = GetSoaRefStubSource(declaredBridge);
+    MethodDesc* soaStatic = calliLookup ? nullptr : GetSoaRefStubSource(declaredBridge);
     const bool delegatePairLookup = lookupKind == CORINFO_SOA_REF_UNCACHED_DELEGATE_PAIR;
     const bool individualDelegate = pStaticMD == nullptr &&
         (lookupKind == CORINFO_SOA_REF_UNCACHED_DELEGATE || delegatePairLookup) && objRef->GetMethodTable()->IsDelegate();
@@ -580,7 +582,21 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // A delegate's binding is not a property of its MethodTable. The managed
     // helper bypasses the type-based cache for the delegate sentinel.
-    if (lookupKind == CORINFO_SOA_REF_OPEN_VIRTUAL_DECLARATION)
+    if (calliLookup)
+    {
+        if (pStaticMD == nullptr)
+            COMPlusThrow(kNullReferenceException);
+        MethodDesc* source = NonVirtualEntry2MethodDesc(reinterpret_cast<PCODE>(pStaticMD));
+        if (source == nullptr || !source->IsStatic())
+            COMPlusThrow(kPlatformNotSupportedException);
+        GCX_PREEMP();
+        MethodDesc* bridge = GetOrCreateSoaRefBridge(source, false, false, false, false, false, true);
+        if (bridge == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
+        bridge->PrepareForUseAsACallTargetOfANativeImage();
+        addr = bridge->GetMultiCallableAddrOfCode();
+    }
+    else if (lookupKind == CORINFO_SOA_REF_OPEN_VIRTUAL_DECLARATION)
     {
         if (!objRef->GetMethodTable()->IsDelegate())
             COMPlusThrow(kPlatformNotSupportedException);

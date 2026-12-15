@@ -131,6 +131,9 @@ internal static class SoaRowRefSmoke
     public static int Main(string[] args)
     {
         var initial = new Ticket { Id = 2, Date = new DateTime(2025, 1, 13), From = 3, To = 8, Cost = 11, Tax = 0.25m };
+#if SOA_MANAGED_CALLI
+        CheckManagedFunctionPointers(initial);
+#endif
         var replacement = new Ticket { Id = 37, Date = new DateTime(2025, 2, 20), From = 7, To = 19, Cost = 23, Tax = 0.75m };
         var rows = new Ticket[3];
         rows[1] = initial;
@@ -1888,6 +1891,59 @@ internal static class SoaRowRefSmoke
             throw new FormatException();
         return rows[1].Id + 5;
     }
+
+#if SOA_MANAGED_CALLI
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe void CheckManagedFunctionPointers(Ticket initial)
+    {
+        Ticket[] rows = [initial, initial];
+        var holder = new TicketHolder { Value = initial };
+        CallManagedRowPointer(&AddThroughPointer, rows, holder, true);
+        CallManagedRowPointer(&AddThroughPointer, rows, holder, false);
+        CallManagedRowPointer(&SubtractThroughPointer, rows, holder, true);
+        if (rows[0].Cost != initial.Cost || rows[1].Cost != initial.Cost + 5 || holder.Value.Cost != initial.Cost + 6)
+            throw new Exception("Managed function pointer lost a row alias");
+        SmallTicket[] small = [new SmallTicket { Cost = 20 }];
+        CallManagedListPointer(&SelectDelegateArgument, rows, small);
+        if (rows[1].Cost != initial.Cost + 8 || small[0].Cost != 21)
+            throw new Exception("Managed function pointer lost an argument or a different row result type");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe void CallManagedRowPointer(delegate* managed<ref Ticket, ref Ticket> callback,
+                                                     Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[1];
+        ref Ticket result = ref callback(ref row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket AddThroughPointer(ref Ticket row)
+    {
+        row.Cost += 5;
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket SubtractThroughPointer(ref Ticket row)
+    {
+        row.Cost -= 2;
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe void CallManagedListPointer(delegate* managed<ref Ticket, long, ref SmallTicket, ref SmallTicket> callback,
+                                                      Ticket[] rows, SmallTicket[] small)
+    {
+        ref SmallTicket result = ref callback(ref rows[1], 3, ref small[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+#endif
 
     private static bool Matches(Ticket actual, Ticket expected) =>
         actual.Id == expected.Id && actual.Date == expected.Date && actual.From == expected.From &&

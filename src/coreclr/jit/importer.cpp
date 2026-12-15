@@ -7056,29 +7056,27 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     return true;
 }
 
-bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary, CORINFO_RESOLVED_TOKEN* token)
+bool Compiler::impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots, unsigned stackSkip)
 {
-    CORINFO_SIG_INFO sig = ordinary.sig;
-    const unsigned count = sig.numArgs;
-    if (impStackHeight() < count || (sig.callConv & CORINFO_CALLCONV_MASK) != CORINFO_CALLCONV_DEFAULT)
+    const unsigned count = sig->numArgs;
+    if (impStackHeight() < count + stackSkip || sig->hasThis() || sig->getCallConv() != CORINFO_CALLCONV_DEFAULT)
         return false;
 
-    auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[count];
-    CORINFO_ARG_LIST_HANDLE arg = sig.args;
+    CORINFO_ARG_LIST_HANDLE arg = sig->args;
     bool hasRow = false;
     for (unsigned i = 0; i < count; i++, arg = info.compCompHnd->getArgNext(arg))
     {
         CORINFO_CLASS_HANDLE structClass = nullptr;
         CORINFO_CLASS_HANDLE element = nullptr;
-        const var_types type = JITtype2varType(strip(info.compCompHnd->getArgType(&sig, arg, &structClass)));
+        const var_types type = JITtype2varType(strip(info.compCompHnd->getArgType(sig, arg, &structClass)));
         if (type == TYP_BYREF)
         {
-            CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&sig, arg);
+            CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(sig, arg);
             if (byref == nullptr || info.compCompHnd->getChildType(byref, &element) != CORINFO_TYPE_VALUECLASS ||
                 (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) == 0)
                 element = nullptr;
         }
-        const StackEntry& entry = impStackTop(count - 1 - i);
+        const StackEntry& entry = impStackTop(count - 1 - i + stackSkip);
         if (const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand())
         {
             if (row->elementClass != element)
@@ -7089,18 +7087,16 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
             return false;
         slots[i] = {i, element, structClass, type};
     }
-    if (!hasRow)
-        return false;
+    return hasRow;
+}
 
-    bool runtimeLookup;
-    GenTree* method = impTokenToHandle(token, &runtimeLookup);
-    if (!runtimeLookup || method == nullptr)
-        return false;
-    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Shared SoA argument list"));
+void Compiler::impEmitResolvedSoaList(const CORINFO_SIG_INFO& sig, const SoaArgumentSlot* slots,
+                                      GenTree* method, unsigned lookupKind)
+{
     GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
         CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewNull(), method,
-        gtNewIconNode(CORINFO_SOA_REF_SHARED_METHOD, TYP_I_IMPL));
-    const unsigned target = lvaGrabTemp(true DEBUGARG("Shared SoA argument list target"));
+        gtNewIconNode(lookupKind, TYP_I_IMPL));
+    const unsigned target = lvaGrabTemp(true DEBUGARG("Resolved SoA argument list target"));
     impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
     CORINFO_CLASS_HANDLE resultElement = nullptr;
     const bool returnsRow = sig.retType == CORINFO_TYPE_BYREF && sig.retTypeSigClass != nullptr &&
@@ -7108,7 +7104,7 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
         (info.compCompHnd->getClassAttribs(resultElement) & CORINFO_FLG_SOA_PROTOTYPE) != 0;
     const var_types result = returnsRow ? TYP_REF : JITtype2varType(sig.retType);
     GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), result, impCurStmtDI);
-    impPushSoaCallArguments(call, slots, count);
+    impPushSoaCallArguments(call, slots, sig.numArgs);
     if (returnsRow)
     {
         CORINFO_CALL_INFO bridge{};
@@ -7122,6 +7118,38 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
         impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
     else
         impPushOnStack(impFixupCallStructReturn(call, sig.retTypeClass), makeTypeInfo(sig.retType, sig.retTypeClass));
+}
+
+bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary, CORINFO_RESOLVED_TOKEN* token)
+{
+    CORINFO_SIG_INFO sig = ordinary.sig;
+    auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[sig.numArgs];
+    if (!impDecodeSoaSourceArguments(&sig, slots, 0))
+        return false;
+    bool runtimeLookup;
+    GenTree* method = impTokenToHandle(token, &runtimeLookup);
+    if (!runtimeLookup || method == nullptr)
+        return false;
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Shared SoA argument list"));
+    impEmitResolvedSoaList(sig, slots, method, CORINFO_SOA_REF_SHARED_METHOD);
+    return true;
+}
+
+bool Compiler::impConsumeSoaCalli(mdToken token)
+{
+    if (compIsForInlining() || (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0 || impStackHeight() < 2 ||
+        !impStackTop().val->TypeIs(TYP_I_IMPL))
+        return false;
+
+    CORINFO_SIG_INFO sig;
+    eeGetSig(token, info.compScopeHnd, impTokenLookupContextHandle, &sig);
+    auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[sig.numArgs];
+    if (!impDecodeSoaSourceArguments(&sig, slots, 1))
+        return false;
+
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Managed SoA indirect call operands"));
+    GenTree* address = impPopStack().val;
+    impEmitResolvedSoaList(sig, slots, address, CORINFO_SOA_REF_MANAGED_CALLI);
     return true;
 }
 
@@ -11936,6 +11964,9 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
 
                 /* CALLI does not respond to CONSTRAINED */
                 prefixFlags &= ~PREFIX_CONSTRAINED;
+
+                if (prefixFlags == 0 && impConsumeSoaCalli(getU4LittleEndian(codeAddr)))
+                    break;
 
                 FALLTHROUGH;
 

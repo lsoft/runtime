@@ -5021,10 +5021,10 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
            (first.IsByRef() || IsSoaStructArgument(first) || (result.IsByRef() && result != second) || result.IsByRefLike());
 }
 
-static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
+static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature, bool forceList = false)
 {
     MetaSig sig(original);
-    if (UsesSoaArgumentList(original, sig))
+    if (forceList || UsesSoaArgumentList(original, sig))
     {
         signature->callConv = static_cast<CorInfoCallConv>(signature->callConv | CORINFO_CALLCONV_SOA_ARG_LIST);
         if (!GetSoaArgumentElement(sig.GetRetTypeHandleThrowing()).IsNull())
@@ -5165,15 +5165,17 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
 MethodDesc* GetSoaRefStubSource(MethodDesc* method)
 {
     LIMITED_METHOD_CONTRACT;
-    if (method == nullptr || !method->IsILStub() ||
-        method->AsDynamicMethodDesc()->GetILStubType() != DynamicMethodDesc::StubSoaRowRef)
+    if (method == nullptr || !method->IsILStub())
+        return nullptr;
+    const auto type = method->AsDynamicMethodDesc()->GetILStubType();
+    if (type != DynamicMethodDesc::StubSoaRowRef && type != DynamicMethodDesc::StubSoaRowRefList)
         return nullptr;
 
     return method->AsDynamicMethodDesc()->GetILStubResolver()->GetStubTargetMethodDesc();
 }
 
 MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration, bool mixedResult, bool mixedArgs,
-                                  bool delegateReceiver, bool boundStatic)
+                                  bool delegateReceiver, bool boundStatic, bool forceList)
 {
     STANDARD_VM_CONTRACT;
     bool returnsRef;
@@ -5183,7 +5185,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         return nullptr;
 
     MetaSig sourceSig(original);
-    const bool generalArgs = UsesSoaArgumentList(original, sourceSig);
+    const bool generalArgs = forceList || UsesSoaArgumentList(original, sourceSig);
     if (generalArgs && delegateReceiver && (!original->IsStatic() || sourceSig.NumFixedArgs() < 3))
         return nullptr;
 
@@ -5196,7 +5198,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     };
     CacheKey key{};
     key.m_cbSizeOfBlob = sizeof(key);
-    key.tag = static_cast<UINT_PTR>(0x534F415F524F5750ull | (mixedResult ? 1 : 0) |
+    key.tag = static_cast<UINT_PTR>(0x534F415F524F5740ull | (forceList ? 16 : 0) | (mixedResult ? 1 : 0) |
                                    (mixedArgs ? 2 : 0) | (delegateReceiver ? 4 : 0) | (boundStatic ? 8 : 0));
     key.original = original;
     ILStubHashBlob* blob = reinterpret_cast<ILStubHashBlob*>(&key);
@@ -5347,7 +5349,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     guard->EmitLDNULL();
     guard->EmitTHROW();
     MethodDesc* stub = ILStubCache::CreateAndLinkNewILStubMethodDesc(
-        allocator, original->GetMethodTable(), ILSTUB_SOA_ROW_REF,
+        allocator, original->GetMethodTable(), forceList ? ILSTUB_SOA_ROW_REF_LIST : ILSTUB_SOA_ROW_REF,
         original->GetModule(), storedSig, size, &sigContext, &sl);
     stub->AsDynamicMethodDesc()->GetILStubResolver()->SetStubTargetMethodDesc(original);
 
@@ -8248,7 +8250,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     if (MethodDesc* source = GetSoaRefStubSource(ftn))
     {
         CORINFO_SIG_INFO& args = methInfo->args;
-        AddSoaRefBridgeSigFlags(source, &args);
+        AddSoaRefBridgeSigFlags(source, &args, ftn->AsDynamicMethodDesc()->GetILStubType() == DynamicMethodDesc::StubSoaRowRefList);
         if ((args.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) != 0)
         {
             // An open static delegate target has an extra unused receiver slot.

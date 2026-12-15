@@ -51,7 +51,8 @@ MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, 
 MethodDesc* GetSoaRefSharedListTarget(MethodDesc* target);
 MethodDesc* GetOrCreateSoaMulticastBridge(MethodDesc* declaration);
 MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration = false, bool mixedResult = false,
-                                 bool mixedArgs = false, bool delegateReceiver = false, bool boundStatic = false);
+                                 bool mixedArgs = false, bool delegateReceiver = false, bool boundStatic = false,
+                                 bool forceList = false);
 
 inline FieldDesc* GetField(CORINFO_FIELD_HANDLE fieldHandle)
 {

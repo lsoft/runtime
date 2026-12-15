@@ -234,6 +234,7 @@ enum ILStubTypes
     ILSTUB_ASYNC_RESUME                  = 0x8000000C,
     ILSTUB_SOA_ROW_REF                   = 0x8000000D,
     ILSTUB_SOA_MULTICAST                 = 0x8000000E,
+    ILSTUB_SOA_ROW_REF_LIST              = 0x8000000F,
 };
 
 inline bool SF_IsVarArgStub            (DWORD dwStubFlags) { LIMITED_METHOD_CONTRACT; return (dwStubFlags < PINVOKESTUB_FL_INVALID && 0 != (dwStubFlags & PINVOKESTUB_FL_CONVSIGASVARARG)); }

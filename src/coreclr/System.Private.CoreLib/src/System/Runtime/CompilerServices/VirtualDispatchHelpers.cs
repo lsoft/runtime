@@ -63,6 +63,7 @@ internal static unsafe partial class VirtualDispatchHelpers
     private const int SoaRowRefUncachedDelegate = 1;
     private const int SoaRowRefSharedMethod = 2;
     private const int SoaRowRefSharedOrdinaryMethod = 3;
+    private const int SoaManagedCalli = 6;
 
     private const int SoaRowRefUncachedDelegatePair = 4;
 
@@ -257,7 +258,7 @@ internal static unsafe partial class VirtualDispatchHelpers
     [DebuggerHidden]
     private static IntPtr VirtualFunctionPointer(object? obj, IntPtr classHandle, IntPtr methodHandle)
     {
-        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod ||
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod || classHandle == SoaManagedCalli ||
             (classHandle == SoaRowRefSharedMethod && obj is null))
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 
@@ -274,7 +275,7 @@ internal static unsafe partial class VirtualDispatchHelpers
         IntPtr classHandle = virtualFunctionPointerArgs.classHnd;
         IntPtr methodHandle = virtualFunctionPointerArgs.methodHnd;
 
-        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod ||
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod || classHandle == SoaManagedCalli ||
             (classHandle == SoaRowRefSharedMethod && obj is null))
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 

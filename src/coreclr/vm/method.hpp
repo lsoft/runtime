@@ -3086,7 +3086,8 @@ public:
 
         StubSoaRowRef = 19,
         StubSoaMulticast = 20,
-        StubLast = 21
+        StubSoaRowRefList = 21,
+        StubLast = 22
     };
 
     enum Flag : DWORD
