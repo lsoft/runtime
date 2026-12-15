@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using System.Xml.XPath;
 
 namespace MS.Internal.Xml.Cache
@@ -17,10 +18,14 @@ namespace MS.Internal.Xml.Cache
     /// </summary>
     internal sealed class XPathNodePageInfo
     {
+        // A collapsed text node occupies the same slot as its element.
+        internal const byte ElementWithText = 16;
+
         private readonly int _pageNum;
         private int _nodeCount;
         private readonly XPathNode[]? _pagePrev;
         private XPathNode[]? _pageNext;
+        private byte[]? _followingKinds;
 
         /// <summary>
         /// Constructor.
@@ -64,6 +69,29 @@ namespace MS.Internal.Xml.Cache
         {
             get { return _pageNext; }
             set { _pageNext = value; }
+        }
+
+        /// <summary>
+        /// Return the compact node-kind column used by long following-axis scans.
+        /// </summary>
+        internal ReadOnlySpan<byte> GetFollowingKinds(XPathNode[] page)
+        {
+            byte[]? kinds = Volatile.Read(ref _followingKinds);
+            if (kinds == null)
+            {
+                Debug.Assert(page[1].Document.IsBuilt);
+                kinds = new byte[_nodeCount];
+                for (int i = 1; i < kinds.Length; i++)
+                {
+                    ref XPathNode node = ref page[i];
+                    XPathNodeType type = node.NodeType;
+                    kinds[i] = type == XPathNodeType.Element && node.HasCollapsedText ? ElementWithText : (byte)type;
+                }
+
+                kinds = Interlocked.CompareExchange(ref _followingKinds, kinds, null) ?? kinds;
+            }
+
+            return kinds;
         }
     }
 

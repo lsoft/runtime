@@ -447,6 +447,8 @@ namespace MS.Internal.Xml.Cache
                 AddSibling(XPathNodeType.Text, string.Empty, string.Empty, string.Empty, string.Empty);
                 _pageSibling[_idxSibling].SetValue(string.Empty);
             }
+
+            _doc.IsBuilt = true;
         }
 
         /// <summary>
