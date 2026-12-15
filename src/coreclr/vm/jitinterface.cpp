@@ -4060,6 +4060,9 @@ CORINFO_CLASS_HANDLE CEEInfo::getBuiltinClass(CorInfoClassId classId)
     case CLASSID_NUMERICS_VECTORT:
         result = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__VECTORT));
         break;
+    case CLASSID_BYREFERENCE:
+        result = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__BYREFERENCE));
+        break;
     default:
         _ASSERTE(!"NYI: unknown classId");
         break;

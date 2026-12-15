@@ -6737,14 +6737,7 @@ SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, Gen
     unsigned rawSlot = BAD_VAR_NUM;
     if ((bridge.sig.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0)
     {
-        CORINFO_SIG_INFO sig = bridge.sig;
-        CORINFO_ARG_LIST_HANDLE arg = sig.args;
-        for (unsigned i = 1; i < sig.numArgs; i++)
-            arg = info.compCompHnd->getArgNext(arg);
-        CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&sig, arg);
-        CORINFO_CLASS_HANDLE slotClass = nullptr;
-        if ((byref == nullptr) || (info.compCompHnd->getChildType(byref, &slotClass) != CORINFO_TYPE_VALUECLASS))
-            BADCODE("Invalid mixed SoA ref result signature");
+        CORINFO_CLASS_HANDLE slotClass = info.compCompHnd->getBuiltinClass(CLASSID_BYREFERENCE);
         ClassLayout* layout = typGetObjLayout(slotClass);
         if ((layout->GetSize() != TARGET_POINTER_SIZE) || (layout->GetGCPtrType(0) != TYP_BYREF))
             BADCODE("Invalid mixed SoA ref result layout");
@@ -7056,8 +7049,7 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
 {
     CORINFO_SIG_INFO sig = ordinary.sig;
     const unsigned count = sig.numArgs;
-    if (impStackHeight() < count || sig.retType == CORINFO_TYPE_BYREF ||
-        (sig.callConv & CORINFO_CALLCONV_MASK) != CORINFO_CALLCONV_DEFAULT)
+    if (impStackHeight() < count || (sig.callConv & CORINFO_CALLCONV_MASK) != CORINFO_CALLCONV_DEFAULT)
         return false;
 
     auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[count];
@@ -7099,10 +7091,23 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
         gtNewIconNode(CORINFO_SOA_REF_SHARED_METHOD, TYP_I_IMPL));
     const unsigned target = lvaGrabTemp(true DEBUGARG("Shared SoA argument list target"));
     impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
-    const var_types result = JITtype2varType(sig.retType);
+    CORINFO_CLASS_HANDLE resultElement = nullptr;
+    const bool returnsRow = sig.retType == CORINFO_TYPE_BYREF && sig.retTypeSigClass != nullptr &&
+        info.compCompHnd->getChildType(sig.retTypeSigClass, &resultElement) == CORINFO_TYPE_VALUECLASS &&
+        (info.compCompHnd->getClassAttribs(resultElement) & CORINFO_FLG_SOA_PROTOTYPE) != 0;
+    const var_types result = returnsRow ? TYP_REF : JITtype2varType(sig.retType);
     GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), result, impCurStmtDI);
     impPushSoaCallArguments(call, slots, count);
-    if (result == TYP_VOID)
+    if (returnsRow)
+    {
+        CORINFO_CALL_INFO bridge{};
+        bridge.sig.flags = CORINFO_SIGFLAG_SOA_REF_RESULT | CORINFO_SIGFLAG_SOA_MIXED_RESULT;
+        auto* row = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
+            bridge, call, resultElement, BAD_VAR_NUM, BAD_VAR_NUM, nullptr, nullptr, nullptr));
+        impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
+                       typeInfo(row));
+    }
+    else if (result == TYP_VOID)
         impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
     else
         impPushOnStack(impFixupCallStructReturn(call, sig.retTypeClass), makeTypeInfo(sig.retType, sig.retTypeClass));
@@ -7181,9 +7186,9 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     }
     if (returnsRef)
     {
-        // The exact runtime entry uses the array/index return convention.
+        // The exact runtime entry can return either row representation.
         CORINFO_CALL_INFO bridge{};
-        bridge.sig.flags = CORINFO_SIGFLAG_SOA_REF_RESULT;
+        bridge.sig.flags = CORINFO_SIGFLAG_SOA_REF_RESULT | CORINFO_SIGFLAG_SOA_MIXED_RESULT;
         auto* result = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
             bridge, call, element, row->array, row->raw, nullptr, nullptr, nullptr, ordinaryEntry));
         impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),

@@ -549,8 +549,8 @@ internal static class SoaRowRefSmoke
                 CallSharedList<object>(sharedListRows, sharedListSmall, holder, mask) != initial.Cost + 9 ||
                 sharedListRows[0].Cost != initial.Cost + ((mask & 1) != 0 ? 9 : 0) ||
                 holder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 9 : 0) ||
-                sharedListSmall[0].Cost != 50 + ((mask & 2) != 0 ? 14 : 0) ||
-                holder.Small.Cost != 50 + ((mask & 2) == 0 ? 14 : 0))
+                sharedListSmall[0].Cost != 50 + ((mask & 2) != 0 ? 16 : 0) ||
+                holder.Small.Cost != 50 + ((mask & 2) == 0 ? 16 : 0))
                 throw new Exception("Shared generic argument list lost an alias");
         }
         foreach (bool useArray in new[] { false, true })
@@ -1771,7 +1771,11 @@ internal static class SoaRowRefSmoke
         ref SmallTicket right = ref holder.Small;
         if ((mask & 2) != 0)
             right = ref small[0];
-        return UpdateSharedList<T>(ref left, 7, ref right);
+        long value = UpdateSharedList<T>(ref left, 7, ref right);
+        ref SmallTicket selected = ref SelectSharedList<T>(ref left, 7, ref right);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        selected.Cost++;
+        return value;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1780,6 +1784,14 @@ internal static class SoaRowRefSmoke
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         right.Cost += delta;
         return left.Cost += typeof(T) == typeof(string) ? 3 : 6;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref SmallTicket SelectSharedList<T>(ref Ticket left, long delta, ref SmallTicket right) where T : class
+    {
+        GC.KeepAlive(left.Id + delta);
+        GC.KeepAlive(typeof(T));
+        return ref right;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -587,7 +587,13 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD && objRef == NULL && MetaSig(pStaticMD).NumFixedArgs() < 3)
             COMPlusThrow(kPlatformNotSupportedException);
         GCX_PREEMP();
-        MethodDesc* target = lookupKind == CORINFO_SOA_REF_SHARED_METHOD ? GetOrCreateSoaRefBridge(pStaticMD) : pStaticMD;
+        MethodDesc* target = pStaticMD;
+        if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD)
+        {
+            MetaSig sig(pStaticMD);
+            const bool mixedResult = sig.NumFixedArgs() == 1 && sig.GetRetTypeHandleThrowing().IsByRef();
+            target = GetOrCreateSoaRefBridge(pStaticMD, false, mixedResult);
+        }
         if (target == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
         target->PrepareForUseAsACallTargetOfANativeImage();
