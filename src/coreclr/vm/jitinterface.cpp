@@ -1566,6 +1566,8 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
     {
         //get the field's type.  Grab the class for structs.
         pResult->fieldType = getFieldTypeInternal(pResolvedToken->hField, &pResult->structType, pResolvedToken->hClass);
+        if (pResult->fieldType == CORINFO_TYPE_BYREF && pField->GetFieldType() == ELEMENT_TYPE_VALUETYPE)
+            pResult->fieldFlags |= CORINFO_FLG_FIELD_SOA_REF;
 
 
         MethodDesc * pCallerForSecurity = GetMethodForSecurity(callerHandle);

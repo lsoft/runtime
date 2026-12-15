@@ -32,6 +32,16 @@ internal sealed class TicketHolder
     public SmallTicket Small;
 }
 
+internal ref struct TicketRefField
+{
+    internal ref Ticket Row;
+}
+
+internal ref struct GenericRefField<T>
+{
+    internal ref T Row;
+}
+
 internal static class CrossTypeSoaRefCalls
 {
     internal static void Mutate(ref Ticket row)
@@ -744,7 +754,8 @@ internal static class SoaRowRefSmoke
         var getterHolder = new TicketHolder { Value = initial };
         SelectArrayGetter(rows, getterHolder, false).Cost += 5;
         SelectArrayGetter(rows, getterHolder, true).Cost += 7;
-        return rows[1].Cost == 108 && getterHolder.Value.Cost == initial.Cost + 5 ? 0 : 10;
+        UseRefField(rows, getterHolder);
+        return rows[1].Cost == 117 && getterHolder.Value.Cost == initial.Cost + 9 ? 0 : 10;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1768,6 +1779,30 @@ internal static class SoaRowRefSmoke
         if (useArray)
             return ref rows[1];
         return ref holder.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseRefField(Ticket[] rows, TicketHolder holder)
+    {
+        TicketRefField slot = default;
+        slot.Row = ref rows[1];
+        TicketRefField copy = slot;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        ChangeFieldAcrossCall(copy);
+        slot.Row = ref holder.Value;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        slot.Row.Cost += 4;
+        GenericRefField<Ticket> generic = default;
+        generic.Row = ref copy.Row;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        generic.Row.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ChangeFieldAcrossCall(TicketRefField value)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        value.Row.Cost += 8;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

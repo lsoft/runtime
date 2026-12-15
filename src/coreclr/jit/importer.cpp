@@ -6796,6 +6796,65 @@ SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, Gen
     return {element, resultArray, resultIndex, resultRaw};
 }
 
+void Compiler::impAccessSoaRefField(const CORINFO_FIELD_INFO& field, GenTree* object, const StackEntry* value)
+{
+    CORINFO_CLASS_HANDLE element = nullptr;
+    if ((field.fieldAccessor != CORINFO_FIELD_INSTANCE) || (field.accessAllowed != CORINFO_ACCESS_ALLOWED) ||
+        (field.structType == nullptr) ||
+        (info.compCompHnd->getChildType(field.structType, &element) != CORINFO_TYPE_VALUECLASS) ||
+        (object == nullptr) || !object->TypeIs(TYP_BYREF))
+        BADCODE("Invalid SoA ref field access");
+
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref field operands"));
+    unsigned holder = lvaGrabTemp(true DEBUGARG("SoA ref field holder"));
+    impStoreToTemp(holder, object, CHECK_SPILL_ALL);
+
+    const SoaRefOperand* operand = value == nullptr ? nullptr : value->seTypeInfo.GetSoaRefOperand();
+    unsigned ordinary = BAD_VAR_NUM;
+    if (value != nullptr)
+    {
+        if (operand == nullptr)
+        {
+            if (!value->val->TypeIs(TYP_BYREF))
+                BADCODE("Invalid value for SoA ref field");
+            ordinary = lvaGrabTemp(true DEBUGARG("Ordinary SoA ref field value"));
+            impStoreToTemp(ordinary, value->val, CHECK_SPILL_ALL);
+        }
+        else if (operand->elementClass != element)
+            BADCODE("Incompatible SoA ref field assignment");
+    }
+    impAppendTree(gtNewNullCheck(gtNewLclvNode(holder, TYP_BYREF)), CHECK_SPILL_ALL, impCurStmtDI);
+
+    auto address = [&](unsigned slot) {
+        return gtNewOperNode(GT_ADD, TYP_BYREF, gtNewLclvNode(holder, TYP_BYREF),
+                             gtNewIconNode(field.offset + slot * TARGET_POINTER_SIZE, TYP_I_IMPL));
+    };
+    if (value != nullptr)
+    {
+        GenTree* array = operand == nullptr || operand->array == BAD_VAR_NUM ? static_cast<GenTree*>(gtNewNull()) :
+                                                                             gtNewLclvNode(operand->array, TYP_REF);
+        const unsigned rawLocal = operand == nullptr ? ordinary : operand->raw;
+        GenTree* raw = rawLocal == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF) : gtNewLclvNode(rawLocal, TYP_BYREF);
+        GenTree* index = operand == nullptr || operand->index == BAD_VAR_NUM ? gtNewZeroConNode(TYP_I_IMPL) :
+                                                                              gtNewLclvNode(operand->index, TYP_I_IMPL);
+        const GenTreeFlags flags = GTF_IND_NONFAULTING | GTF_IND_TGT_NOT_HEAP;
+        impAppendTree(gtNewStoreIndNode(TYP_REF, address(0), array, flags), CHECK_SPILL_ALL, impCurStmtDI);
+        impAppendTree(gtNewStoreIndNode(TYP_BYREF, address(1), raw, flags), CHECK_SPILL_ALL, impCurStmtDI);
+        impAppendTree(gtNewStoreIndNode(TYP_I_IMPL, address(2), index, flags), CHECK_SPILL_ALL, impCurStmtDI);
+        return;
+    }
+
+    unsigned array = lvaGrabTemp(true DEBUGARG("SoA ref field array"));
+    unsigned raw = lvaGrabTemp(true DEBUGARG("SoA ref field byref"));
+    unsigned index = lvaGrabTemp(true DEBUGARG("SoA ref field index"));
+    impStoreToTemp(array, gtNewIndir(TYP_REF, address(0), GTF_IND_NONFAULTING), CHECK_SPILL_ALL);
+    impStoreToTemp(raw, gtNewIndir(TYP_BYREF, address(1), GTF_IND_NONFAULTING), CHECK_SPILL_ALL);
+    impStoreToTemp(index, gtNewIndir(TYP_I_IMPL, address(2), GTF_IND_NONFAULTING), CHECK_SPILL_ALL);
+    auto* result = new (this, CMK_ImpStack) SoaRefOperand{element, array, index, raw};
+    impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
+                   typeInfo(result));
+}
+
 unsigned Compiler::impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots)
 {
     auto* args = new (this, CMK_ImpStack) CORINFO_ARG_LIST_HANDLE[sig->numArgs];
@@ -11875,6 +11934,18 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 }
 
                 eeGetFieldInfo(&resolvedToken, (CORINFO_ACCESS_FLAGS)aflags, &fieldInfo);
+                if ((fieldInfo.fieldFlags & CORINFO_FLG_FIELD_SOA_REF) != 0)
+                {
+                    if (compIsForInlining())
+                    {
+                        compInlineResult->NoteFatal(InlineObservation::CALLEE_LDFLD_NEEDS_HELPER);
+                        return;
+                    }
+                    if (isLoadAddress || isLoadStatic || row != nullptr || prefixFlags != 0)
+                        BADCODE("Unsupported SoA ref field load");
+                    impAccessSoaRefField(fieldInfo, obj, nullptr);
+                    break;
+                }
                 if ((row != nullptr) && (prefixFlags == 0) &&
                     (fieldInfo.fieldAccessor == CORINFO_FIELD_INSTANCE) &&
                     (fieldInfo.accessAllowed == CORINFO_ACCESS_ALLOWED) &&
@@ -12150,6 +12221,21 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 GenTree*     obj        = nullptr;
 
                 eeGetFieldInfo(&resolvedToken, (CORINFO_ACCESS_FLAGS)aflags, &fieldInfo);
+
+                if ((fieldInfo.fieldFlags & CORINFO_FLG_FIELD_SOA_REF) != 0)
+                {
+                    if (compIsForInlining())
+                    {
+                        compInlineResult->NoteFatal(InlineObservation::CALLEE_STFLD_NEEDS_HELPER);
+                        return;
+                    }
+                    if (isStoreStatic || prefixFlags != 0)
+                        BADCODE("Unsupported SoA ref field store");
+                    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref field store operands"));
+                    StackEntry value = impPopStack();
+                    impAccessSoaRefField(fieldInfo, impPopStack().val, &value);
+                    break;
+                }
 
                 ClassLayout* layout;
                 lclTyp = TypeHandleToVarType(fieldInfo.fieldType, fieldInfo.structType, &layout);
