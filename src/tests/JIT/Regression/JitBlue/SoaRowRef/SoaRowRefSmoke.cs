@@ -184,6 +184,7 @@ internal static class SoaRowRefSmoke
         CheckCoreLibSpan(args.Length == 0);
         CheckArrayDataViews(args.Length == 0);
         CheckArrayAndListCopy();
+        CheckListFind();
         CheckArrayInitialize();
         if (args.Length == 0)
             CheckColumnMetadata();
@@ -2399,6 +2400,29 @@ internal static class SoaRowRefSmoke
         catch (ArgumentException)
         {
         }
+    }
+
+    private static void CheckListFind()
+    {
+        Ticket first = MakeSortTicket(1);
+        Ticket second = MakeSortTicket(2);
+        var list = new List<Ticket> { first };
+        Ticket match = list.Find(row =>
+        {
+            if (!Matches(row, first))
+                throw new Exception("List.Find did not pass all fields to its predicate");
+
+            row.Cost++;
+            row.Tax++;
+            if (Matches(row, list[0]) || !Matches(list[0], first))
+                throw new Exception("The predicate changed the row in the list through its by-value argument");
+
+            list.Capacity *= 2;
+            list[0] = second;
+            return true;
+        });
+        if (!Matches(match, second))
+            throw new Exception("List.Find did not reread the matched element after the predicate grew the list");
     }
 
     private static void CheckArrayAndListCopy()

@@ -6443,6 +6443,9 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
 
     unsigned rowTemp = lvaGrabTemp(true DEBUGARG("SoA row value"));
     lvaSetStruct(rowTemp, elementClass, false);
+#if FEATURE_IMPLICIT_BYREFS
+    lvaGetDesc(rowTemp)->lvSoaRowLoad = !store;
+#endif
     if (store)
     {
         impStoreToTemp(rowTemp, value, CHECK_SPILL_ALL);
