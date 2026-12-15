@@ -308,6 +308,7 @@ internal static class SoaRowRefSmoke
             closedRows[1].Cost != replacement.Cost + 112 || multicastOtherRows[0].Cost != initial.Cost + 1)
             return 83;
         RunPairMulticast(initial);
+        RunValueMulticast(initial);
         OrdinaryMutation throwFromDelegate = ThrowThroughDelegate;
         try
         {
@@ -1351,8 +1352,65 @@ internal static class SoaRowRefSmoke
     private delegate ref Ticket PairMutation(ref Ticket left, ref SmallTicket right);
     private delegate void PairVoidMutation(ref Ticket left, ref SmallTicket right);
     private delegate Ticket PairSnapshotMutation(ref Ticket left, ref SmallTicket right);
+    private delegate ref Ticket ValueRefMutation(int delta, ref Ticket row);
+    private delegate void ValueVoidMutation(ref Ticket row, object delta);
+    private delegate Ticket ValueSnapshotMutation(ref Ticket row, int delta);
 
     private static Ticket[] multicastOtherRows = Array.Empty<Ticket>();
+
+    private static void RunValueMulticast(Ticket initial)
+    {
+        Ticket[] rows = [initial];
+        ValueRefMutation byref = MutateWithValue;
+        multicastOtherRows = [initial];
+        CallValueRefMulticast(byref + ReturnOtherWithValue, rows);
+        if (rows[0].Cost != initial.Cost + 6 || multicastOtherRows[0].Cost != initial.Cost + 1)
+            throw new Exception("Value multicast lost its final ref result");
+
+        ValueVoidMutation noResult = MutateWithObject;
+        CallValueVoidMulticast(noResult + noResult, rows);
+        ValueSnapshotMutation snapshot = SnapshotWithValue;
+        if (CallValueSnapshotMulticast(snapshot + snapshot, rows).Cost != initial.Cost + 18 ||
+            rows[0].Cost != initial.Cost + 22)
+            throw new Exception("Value multicast lost its argument or call order");
+    }
+
+    private static ref Ticket MutateWithValue(int delta, ref Ticket row)
+    {
+        row.Cost += delta;
+        return ref row;
+    }
+
+    private static ref Ticket ReturnOtherWithValue(int delta, ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += delta;
+        return ref multicastOtherRows[0];
+    }
+
+    private static void MutateWithObject(ref Ticket row, object delta) => row.Cost += (int)delta;
+
+    private static Ticket SnapshotWithValue(ref Ticket row, int delta)
+    {
+        Ticket snapshot = row;
+        row.Cost += delta;
+        return snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallValueRefMulticast(ValueRefMutation mutation, Ticket[] rows)
+    {
+        ref Ticket selected = ref mutation(3, ref rows[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        selected.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallValueVoidMulticast(ValueVoidMutation mutation, Ticket[] rows) => mutation(ref rows[0], 4);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket CallValueSnapshotMulticast(ValueSnapshotMutation mutation, Ticket[] rows) =>
+        mutation(ref rows[0], 4);
 
     private static void RunPairMulticast(Ticket initial)
     {

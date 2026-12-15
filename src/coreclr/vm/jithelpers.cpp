@@ -618,24 +618,47 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             signature.NextArg();
             TypeHandle row = signature.GetLastTypeHandleThrowing();
             const unsigned rowCount = signature.NumFixedArgs();
-            if (rowCount < 1 || rowCount > 2 || !row.IsByRef() || (result.IsByRef() && result != row))
+            if (rowCount < 1 || rowCount > 2)
+                COMPlusThrow(kPlatformNotSupportedException);
+            TypeHandle second;
+            if (rowCount == 2)
+            {
+                signature.NextArg();
+                second = signature.GetLastTypeHandleThrowing();
+                if (!row.IsByRef() && second.IsByRef())
+                {
+                    TypeHandle value = row;
+                    row = second;
+                    second = value;
+                }
+            }
+            if (!row.IsByRef() || (result.IsByRef() && result != row))
                 COMPlusThrow(kPlatformNotSupportedException);
             TypeHandle element = row.GetTypeParam();
             if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
                 COMPlusThrow(kPlatformNotSupportedException);
             TypeHandle typeArgs[3] = {element};
+            const bool pair = rowCount == 2 && second.IsByRef();
             if (rowCount == 2)
             {
-                if (MetaSig(declaredBridge).NumFixedArgs() != 6u + (result.IsByRef() ? 2u : 0u))
-                    COMPlusThrow(kPlatformNotSupportedException);
-                signature.NextArg();
-                TypeHandle second = signature.GetLastTypeHandleThrowing();
-                if (!second.IsByRef())
-                    COMPlusThrow(kPlatformNotSupportedException);
-                TypeHandle secondElement = second.GetTypeParam();
-                if (!secondElement.IsValueType() || secondElement.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
-                    COMPlusThrow(kPlatformNotSupportedException);
-                typeArgs[1] = secondElement;
+                const unsigned slots = MetaSig(declaredBridge).NumFixedArgs();
+                if (pair)
+                {
+                    TypeHandle secondElement = second.GetTypeParam();
+                    if (slots != 6u + (result.IsByRef() ? 2u : 0u) || !secondElement.IsValueType() ||
+                        secondElement.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
+                        COMPlusThrow(kPlatformNotSupportedException);
+                    typeArgs[1] = secondElement;
+                }
+                else
+                {
+                    const CorElementType kind = second.GetSignatureCorElementType();
+                    if (slots != 3u + result.IsByRef() || !(CorTypeInfo::IsObjRef(kind) ||
+                        (kind >= ELEMENT_TYPE_BOOLEAN && kind <= ELEMENT_TYPE_R8) ||
+                        kind == ELEMENT_TYPE_I || kind == ELEMENT_TYPE_U))
+                        COMPlusThrow(kPlatformNotSupportedException);
+                    typeArgs[1] = second;
+                }
             }
 
             GCX_PREEMP();
@@ -646,9 +669,12 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             if (rowCount == 1)
                 name = returnsVoid ? "InvokeSoaRowMulticastVoid" :
                        returnsRef ? "InvokeSoaRowMulticast" : "InvokeSoaRowMulticastValue";
-            else
+            else if (pair)
                 name = returnsVoid ? "InvokeSoaRowPairMulticastVoid" :
                        returnsRef ? "InvokeSoaRowPairMulticast" : "InvokeSoaRowPairMulticastValue";
+            else
+                name = returnsVoid ? "InvokeSoaRowAndValueMulticastVoid" :
+                       returnsRef ? "InvokeSoaRowAndValueMulticast" : "InvokeSoaRowAndValueMulticastValue";
             MethodDesc* dispatcher = MemberLoader::FindMethodByName(helpers, name);
             if (dispatcher == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);

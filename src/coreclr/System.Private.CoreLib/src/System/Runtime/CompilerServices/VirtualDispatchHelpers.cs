@@ -115,6 +115,46 @@ internal static unsafe partial class VirtualDispatchHelpers
         return result;
     }
 
+    private static T[] InvokeSoaRowAndValueMulticast<T, TValue>(
+        object receiver, T[] array, nint index, TValue value, out nint resultIndex)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets);
+        T[] result = array;
+        resultIndex = index;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[], nint, TValue, out nint, T[]>)entries[i];
+            result = call(targets[i].SoaRowDelegateReceiver, array, index, value, out resultIndex);
+        }
+        return result;
+    }
+
+    private static void InvokeSoaRowAndValueMulticastVoid<T, TValue>(object receiver, T[] array, nint index, TValue value)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets);
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[], nint, TValue, void>)entries[i];
+            call(targets[i].SoaRowDelegateReceiver, array, index, value);
+        }
+    }
+
+    private static TResult InvokeSoaRowAndValueMulticastValue<T, TValue, TResult>(
+        object receiver, T[] array, nint index, TValue value)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets);
+        TResult result = default!;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[], nint, TValue, TResult>)entries[i];
+            result = call(targets[i].SoaRowDelegateReceiver, array, index, value);
+        }
+        return result;
+    }
+
     private static T[]? InvokeSoaRowPairMulticast<T, TSecond>(
         object receiver, T[]? array, nint index, ref T raw, TSecond[]? second, nint secondIndex, ref TSecond secondRaw,
         out nint resultIndex, out ByReference resultRaw)
