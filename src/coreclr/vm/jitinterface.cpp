@@ -4980,10 +4980,35 @@ static bool IsSoaRefArrayGetter(MethodDesc* method)
     return hasBackingArray;
 }
 
+static TypeHandle GetSoaArgumentElement(TypeHandle argument)
+{
+    if (argument.IsByRef())
+    {
+        TypeHandle element = argument.GetTypeParam();
+        if (element.IsValueType() && element.AsMethodTable()->GetSoaPrototypeElementShape() != 0)
+            return element;
+    }
+    return TypeHandle();
+}
+
+static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
+{
+    if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(method))
+        return true;
+    if (sig.NumFixedArgs() != 2)
+        return false;
+    sig.NextArg();
+    TypeHandle first = sig.GetLastTypeHandleThrowing();
+    sig.NextArg();
+    TypeHandle second = sig.GetLastTypeHandleThrowing();
+    return first.IsByRef() && second.IsByRef() &&
+           (GetSoaArgumentElement(first).IsNull() != GetSoaArgumentElement(second).IsNull());
+}
+
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
 {
     MetaSig sig(original);
-    if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(original))
+    if (UsesSoaArgumentList(original, sig))
     {
         signature->callConv = static_cast<CorInfoCallConv>(signature->callConv | CORINFO_CALLCONV_SOA_ARG_LIST);
         if (sig.GetRetTypeHandleThrowing().IsByRef())
@@ -5003,17 +5028,6 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
                                 ? CORINFO_SIGFLAG_SOA_SECOND_REF_ARG
                                 : CORINFO_SIGFLAG_SOA_VALUE_ARG;
     }
-}
-
-static TypeHandle GetSoaArgumentElement(TypeHandle argument)
-{
-    if (argument.IsByRef())
-    {
-        TypeHandle element = argument.GetTypeParam();
-        if (element.IsValueType() && element.AsMethodTable()->GetSoaPrototypeElementShape() != 0)
-            return element;
-    }
-    return TypeHandle();
 }
 
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
@@ -5050,7 +5064,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
 
     TypeHandle result = sig.GetRetTypeHandleThrowing();
     const bool arrayGetter = result.IsByRef() && IsSoaRefArrayGetter(method);
-    if (sig.NumFixedArgs() > 2 || arrayGetter)
+    if (UsesSoaArgumentList(method, sig))
     {
         const bool refResult = result.IsByRef();
         const bool ordinaryResult = sig.IsReturnTypeVoid() || IsSoaRefValueArg(result) ||
@@ -5174,7 +5188,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
     const bool trailingReceiver = hasReceiver && delegateReceiver;
     MetaSig sourceSig(original);
-    const bool generalArgs = sourceSig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(original);
+    const bool generalArgs = UsesSoaArgumentList(original, sourceSig);
     TypeHandle extraArg;
     bool boundValue = false;
     if (!generalArgs && sourceSig.NumFixedArgs() == 2)

@@ -1628,6 +1628,9 @@ internal static class SoaRowRefSmoke
         long result = UpdateArgumentList(GetLeadingValue(), ref left, ref middle, ref deltas[0], ref right);
         if (deltas[0] != 13)
             throw new Exception("Ordinary ref argument did not preserve its alias");
+        CheckShortArgumentList(ref deltas[0], ref left);
+        if (deltas[0] != 14)
+            throw new Exception("Short mixed argument list did not preserve its alias");
         ref SmallTicket selected = ref SelectMiddle(ref left, ref middle, ref right);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         selected.Cost += 5;
@@ -1644,6 +1647,14 @@ internal static class SoaRowRefSmoke
         middle.Cost += second;
         right.Cost += second;
         return left.Cost + middle.Cost + right.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckShortArgumentList(ref int delta, ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (row.Cost != 0)
+            ++delta;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

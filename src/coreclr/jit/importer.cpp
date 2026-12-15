@@ -6902,7 +6902,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
 {
     if ((!arrayGetter && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0) ||
         (end - callCode < 1 + sizeof(mdToken)) ||
-        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (!arrayGetter && impStackHeight() < 3))
+        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (!arrayGetter && impStackHeight() < 2))
         return false;
 
     bool hasRow = false;
@@ -6915,11 +6915,6 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     impResolveToken(callCode + 1, &token, CORINFO_TOKENKIND_Method);
     if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_SOA_ROW_REF_ENTRY) == 0)
         return false;
-    CORINFO_SIG_INFO sourceSig;
-    info.compCompHnd->getMethodSig(token.hMethod, &sourceSig);
-    if (!arrayGetter && sourceSig.numArgs <= 2)
-        return false;
-
     CORINFO_CALL_INFO bridge;
     const unsigned flags = CORINFO_CALLINFO_SECURITYCHECKS | CORINFO_CALLINFO_SOA_ROW_REF |
                            (*callCode == CEE_CALLVIRT ? CORINFO_CALLINFO_CALLVIRT : 0);
