@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Serialization;
 
 namespace System.Collections.Generic
@@ -35,6 +36,7 @@ namespace System.Collections.Generic
         private IEqualityComparer<TKey>? _comparer;
         private KeyCollection? _keys;
         private ValueCollection? _values;
+        private ValueColumn? _valueColumn;
         private const int StartOfFreeList = -3;
 
         public Dictionary() : this(0, null) { }
@@ -135,7 +137,7 @@ namespace System.Collections.Generic
                 if (source._comparer == _comparer)
                 {
                     // If comparers are the same, we can copy _entries without rehashing.
-                    CopyEntries(oldEntries, source._count);
+                    CopyEntries(oldEntries, source._valueColumn, source._count);
                     return;
                 }
 
@@ -146,7 +148,7 @@ namespace System.Collections.Generic
                     // Only copy if an entry
                     if (oldEntries[i].next >= -1)
                     {
-                        Add(oldEntries[i].key, oldEntries[i].value);
+                        Add(oldEntries[i].key, source.ValueRef(ref oldEntries[i], i));
                     }
                 }
                 return;
@@ -286,6 +288,10 @@ namespace System.Collections.Generic
                 Debug.Assert(_entries != null, "_entries should be non-null");
 
                 Array.Clear(_buckets);
+                if (IsValueColumnType && _valueColumn is ValueColumn column)
+                {
+                    Array.Clear(column.Live, 0, (int)(((uint)count + 31) / 32));
+                }
 
                 _count = 0;
                 _freeList = -1;
@@ -304,6 +310,11 @@ namespace System.Collections.Generic
 
         public bool ContainsValue(TValue value)
         {
+            if (IsValueColumnType && _valueColumn is ValueColumn column)
+            {
+                return column.Contains(value, _count);
+            }
+
             Entry[]? entries = _entries;
             if (value == null)
             {
@@ -367,7 +378,7 @@ namespace System.Collections.Generic
             {
                 if (entries![i].next >= -1)
                 {
-                    array[index++] = new KeyValuePair<TKey, TValue>(entries[i].key, entries[i].value);
+                    array[index++] = new KeyValuePair<TKey, TValue>(entries[i].key, ValueRef(ref entries[i], i));
                 }
             }
         }
@@ -407,6 +418,7 @@ namespace System.Collections.Generic
             }
 
             ref Entry entry = ref Unsafe.NullRef<Entry>();
+            int valueIndex = 0;
             if (_buckets != null)
             {
                 Debug.Assert(_entries != null, "expected entries to be != null");
@@ -433,6 +445,7 @@ namespace System.Collections.Generic
                         entry = ref entries[i];
                         if (entry.hashCode == hashCode && EqualityComparer<TKey>.Default.Equals(entry.key, key))
                         {
+                            valueIndex = i;
                             goto ReturnFound;
                         }
 
@@ -464,6 +477,7 @@ namespace System.Collections.Generic
                         entry = ref entries[i];
                         if (entry.hashCode == hashCode && comparer.Equals(entry.key, key))
                         {
+                            valueIndex = i;
                             goto ReturnFound;
                         }
 
@@ -483,7 +497,7 @@ namespace System.Collections.Generic
         ConcurrentOperation:
             ThrowHelper.ThrowInvalidOperationException_ConcurrentOperationsNotSupported();
         ReturnFound:
-            ref TValue value = ref entry.value;
+            ref TValue value = ref ValueRef(ref entry, valueIndex);
         Return:
             return ref value;
         ReturnNotFound:
@@ -496,6 +510,9 @@ namespace System.Collections.Generic
             int size = HashHelpers.GetPrime(capacity);
             int[] buckets = new int[size];
             Entry[] entries = new Entry[size];
+            ValueColumn? column = IsValueColumnType &&
+                AppContext.TryGetSwitch("System.Collections.ExperimentalDictionaryValueColumn", out bool enabled) && enabled
+                ? new ValueColumn(size) : null;
 
             // Assign member variables after both arrays allocated to guard against corruption from OOM if second fails
             _freeList = -1;
@@ -504,6 +521,7 @@ namespace System.Collections.Generic
 #endif
             _buckets = buckets;
             _entries = entries;
+            _valueColumn = column;
 
             return size;
         }
@@ -545,7 +563,7 @@ namespace System.Collections.Generic
                     {
                         if (behavior == InsertionBehavior.OverwriteExisting)
                         {
-                            entries[i].value = value;
+                            ValueRef(ref entries[i], i) = value;
                             return true;
                         }
 
@@ -577,7 +595,7 @@ namespace System.Collections.Generic
                     {
                         if (behavior == InsertionBehavior.OverwriteExisting)
                         {
-                            entries[i].value = value;
+                            ValueRef(ref entries[i], i) = value;
                             return true;
                         }
 
@@ -626,7 +644,7 @@ namespace System.Collections.Generic
             entry.hashCode = hashCode;
             entry.next = bucket - 1; // Value in _buckets is 1-based
             entry.key = key;
-            entry.value = value;
+            InsertValue(ref entry, index, value);
             bucket = index + 1; // Value in _buckets is 1-based
             _version++;
 
@@ -809,6 +827,7 @@ namespace System.Collections.Generic
                 IAlternateEqualityComparer<TAlternateKey, TKey> comparer = GetAlternateComparer(dictionary);
 
                 ref Entry entry = ref Unsafe.NullRef<Entry>();
+                int valueIndex = 0;
                 if (dictionary._buckets != null)
                 {
                     Debug.Assert(dictionary._entries != null, "expected entries to be != null");
@@ -830,6 +849,7 @@ namespace System.Collections.Generic
                         entry = ref entries[i];
                         if (entry.hashCode == hashCode && comparer.Equals(key, entry.key))
                         {
+                            valueIndex = i;
                             goto ReturnFound;
                         }
 
@@ -848,7 +868,7 @@ namespace System.Collections.Generic
             ConcurrentOperation:
                 ThrowHelper.ThrowInvalidOperationException_ConcurrentOperationsNotSupported();
             ReturnFound:
-                ref TValue value = ref entry.value;
+                ref TValue value = ref dictionary.ValueRef(ref entry, valueIndex);
                 actualKey = entry.key;
             Return:
                 return ref value;
@@ -906,7 +926,7 @@ namespace System.Collections.Generic
                             }
 
                             actualKey = entry.key;
-                            value = entry.value;
+                            value = dictionary.ValueRef(ref entry, i);
 
                             Debug.Assert((StartOfFreeList - dictionary._freeList) < 0, "shouldn't underflow because max hashtable length is MaxPrimeArrayLength = 0x7FEFFFFD(2146435069) _freelist underflow threshold 2147483646");
                             entry.next = StartOfFreeList - dictionary._freeList;
@@ -921,6 +941,7 @@ namespace System.Collections.Generic
                                 entry.value = default!;
                             }
 
+                            dictionary.SetColumnEntryDead(i);
                             dictionary._freeList = i;
                             dictionary._freeCount++;
                             return true;
@@ -991,7 +1012,7 @@ namespace System.Collections.Generic
                     {
                         exists = true;
 
-                        return ref entries[i].value!;
+                        return ref dictionary.ValueRef(ref entries[i], i)!;
                     }
 
                     i = entries[i].next;
@@ -1036,7 +1057,7 @@ namespace System.Collections.Generic
                 entry.hashCode = hashCode;
                 entry.next = bucket - 1; // Value in _buckets is 1-based
                 entry.key = actualKey;
-                entry.value = default!;
+                dictionary.InsertValue(ref entry, index, default!);
                 bucket = index + 1; // Value in _buckets is 1-based
                 dictionary._version++;
 
@@ -1061,7 +1082,7 @@ namespace System.Collections.Generic
 
                 exists = false;
 
-                return ref entry.value!;
+                return ref dictionary.ValueRef(ref entry, index)!;
             }
         }
 
@@ -1110,7 +1131,7 @@ namespace System.Collections.Generic
                         {
                             exists = true;
 
-                            return ref entries[i].value!;
+                            return ref dictionary.ValueRef(ref entries[i], i)!;
                         }
 
                         i = entries[i].next;
@@ -1133,7 +1154,7 @@ namespace System.Collections.Generic
                         {
                             exists = true;
 
-                            return ref entries[i].value!;
+                            return ref dictionary.ValueRef(ref entries[i], i)!;
                         }
 
                         i = entries[i].next;
@@ -1173,7 +1194,7 @@ namespace System.Collections.Generic
                 entry.hashCode = hashCode;
                 entry.next = bucket - 1; // Value in _buckets is 1-based
                 entry.key = key;
-                entry.value = default!;
+                dictionary.InsertValue(ref entry, index, default!);
                 bucket = index + 1; // Value in _buckets is 1-based
                 dictionary._version++;
 
@@ -1198,7 +1219,7 @@ namespace System.Collections.Generic
 
                 exists = false;
 
-                return ref entry.value!;
+                return ref dictionary.ValueRef(ref entry, index)!;
             }
         }
 
@@ -1262,6 +1283,13 @@ namespace System.Collections.Generic
 
             int count = _count;
             Array.Copy(_entries, entries, count);
+            ValueColumn? column = null;
+            if (IsValueColumnType && _valueColumn is ValueColumn previous)
+            {
+                column = new ValueColumn(newSize);
+                Array.Copy(previous.Values, column.Values, count);
+                Array.Copy(previous.Live, column.Live, (int)(((uint)count + 31) / 32));
+            }
 
             if (!typeof(TKey).IsValueType && forceNewHashCodes)
             {
@@ -1293,6 +1321,7 @@ namespace System.Collections.Generic
             }
 
             _entries = entries;
+            _valueColumn = column;
         }
 
         public bool Remove(TKey key)
@@ -1352,6 +1381,7 @@ namespace System.Collections.Generic
                                 entry.value = default!;
                             }
 
+                            SetColumnEntryDead(i);
                             _freeList = i;
                             _freeCount++;
                             return true;
@@ -1400,6 +1430,7 @@ namespace System.Collections.Generic
                                 entry.value = default!;
                             }
 
+                            SetColumnEntryDead(i);
                             _freeList = i;
                             _freeCount++;
                             return true;
@@ -1465,7 +1496,7 @@ namespace System.Collections.Generic
                                 entries[last].next = entry.next;
                             }
 
-                            value = entry.value;
+                            value = ValueRef(ref entry, i);
 
                             Debug.Assert((StartOfFreeList - _freeList) < 0, "shouldn't underflow because max hashtable length is MaxPrimeArrayLength = 0x7FEFFFFD(2146435069) _freelist underflow threshold 2147483646");
                             entry.next = StartOfFreeList - _freeList;
@@ -1480,6 +1511,7 @@ namespace System.Collections.Generic
                                 entry.value = default!;
                             }
 
+                            SetColumnEntryDead(i);
                             _freeList = i;
                             _freeCount++;
                             return true;
@@ -1515,7 +1547,7 @@ namespace System.Collections.Generic
                                 entries[last].next = entry.next;
                             }
 
-                            value = entry.value;
+                            value = ValueRef(ref entry, i);
 
                             Debug.Assert((StartOfFreeList - _freeList) < 0, "shouldn't underflow because max hashtable length is MaxPrimeArrayLength = 0x7FEFFFFD(2146435069) _freelist underflow threshold 2147483646");
                             entry.next = StartOfFreeList - _freeList;
@@ -1530,6 +1562,7 @@ namespace System.Collections.Generic
                                 entry.value = default!;
                             }
 
+                            SetColumnEntryDead(i);
                             _freeList = i;
                             _freeCount++;
                             return true;
@@ -1612,7 +1645,7 @@ namespace System.Collections.Generic
                 {
                     if (entries![i].next >= -1)
                     {
-                        dictEntryArray[index++] = new DictionaryEntry(entries[i].key, entries[i].value);
+                        dictEntryArray[index++] = new DictionaryEntry(entries[i].key, ValueRef(ref entries[i], i));
                     }
                 }
             }
@@ -1632,7 +1665,7 @@ namespace System.Collections.Generic
                     {
                         if (entries![i].next >= -1)
                         {
-                            objects[index++] = new KeyValuePair<TKey, TValue>(entries[i].key, entries[i].value);
+                            objects[index++] = new KeyValuePair<TKey, TValue>(entries[i].key, ValueRef(ref entries[i], i));
                         }
                     }
                 }
@@ -1714,6 +1747,8 @@ namespace System.Collections.Generic
 
             int[] buckets = new int[newSize];
             Entry[] entries = new Entry[newSize];
+            ValueColumn? previous = _valueColumn;
+            ValueColumn? column = previous is null ? null : new ValueColumn(newSize);
 
             // Assign member variables after both arrays allocated to guard against corruption from OOM if second fails
             _freeList = -1;
@@ -1722,11 +1757,12 @@ namespace System.Collections.Generic
 #endif
             _buckets = buckets;
             _entries = entries;
+            _valueColumn = column;
 
-            CopyEntries(oldEntries, _count);
+            CopyEntries(oldEntries, previous, _count);
         }
 
-        private void CopyEntries(Entry[] entries, int count)
+        private void CopyEntries(Entry[] entries, ValueColumn? sourceColumn, int count)
         {
             Debug.Assert(_entries is not null);
 
@@ -1739,6 +1775,16 @@ namespace System.Collections.Generic
                 {
                     ref Entry entry = ref newEntries[newCount];
                     entry = entries[i];
+                    if (IsValueColumnType && _valueColumn is ValueColumn destination)
+                    {
+                        destination.Values[newCount] = sourceColumn is null ? entry.value : sourceColumn.Values[i];
+                        destination.SetLive(newCount);
+                        entry.value = default!;
+                    }
+                    else if (IsValueColumnType && sourceColumn is not null)
+                    {
+                        entry.value = sourceColumn.Values[i];
+                    }
                     ref int bucket = ref GetBucket(hashCode);
                     entry.next = bucket - 1; // Value in _buckets is 1-based
                     bucket = newCount + 1;
@@ -1871,6 +1917,110 @@ namespace System.Collections.Generic
 #endif
         }
 
+        private static bool IsValueColumnType
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => typeof(TValue) == typeof(int) || typeof(TValue) == typeof(uint) ||
+                   typeof(TValue) == typeof(long) || typeof(TValue) == typeof(ulong) ||
+                   typeof(TValue) == typeof(float) || typeof(TValue) == typeof(double);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ref TValue ValueRef(ref Entry entry, int index)
+        {
+            if (IsValueColumnType && _valueColumn is ValueColumn column)
+            {
+                return ref column.Values[index];
+            }
+
+            return ref entry.value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void InsertValue(ref Entry entry, int index, TValue value)
+        {
+            if (IsValueColumnType && _valueColumn is ValueColumn column)
+            {
+                column.Values[index] = value;
+                column.SetLive(index);
+            }
+            else
+            {
+                entry.value = value;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void SetColumnEntryDead(int index)
+        {
+            if (IsValueColumnType && _valueColumn is ValueColumn column)
+            {
+                column.Live[index >> 5] &= ~(1u << (index & 31));
+            }
+        }
+
+        // The column is authoritative even when callers mutate a value through
+        // CollectionsMarshal. Removed values may remain in storage, but their live bits are cleared.
+        private sealed class ValueColumn(int capacity)
+        {
+            internal readonly TValue[] Values = new TValue[capacity];
+            internal readonly uint[] Live = new uint[(int)(((uint)capacity + 31) / 32)];
+
+            internal void SetLive(int index) => Live[index >> 5] |= 1u << (index & 31);
+
+            internal bool Contains(TValue value, int count)
+            {
+                Debug.Assert(IsValueColumnType);
+                ref TValue start = ref MemoryMarshal.GetArrayDataReference(Values);
+                int i = 0;
+                // Dictionary uses EqualityComparer<TValue>.Default, which treats all
+                // floating-point NaN values as equal and both signs of zero as equal.
+                bool nan = (typeof(TValue) == typeof(float) && float.IsNaN(Unsafe.As<TValue, float>(ref value))) ||
+                           (typeof(TValue) == typeof(double) && double.IsNaN(Unsafe.As<TValue, double>(ref value)));
+
+                if (Vector256.IsHardwareAccelerated && count >= Vector256<TValue>.Count)
+                {
+                    Vector256<TValue> target = Vector256.Create(value);
+                    for (; i <= count - Vector256<TValue>.Count; i += Vector256<TValue>.Count)
+                    {
+                        Vector256<TValue> values = Vector256.LoadUnsafe(ref start, (nuint)i);
+                        Vector256<TValue> matches = nan ? Vector256.IsNaN(values) : Vector256.Equals(values, target);
+                        uint matchBits = matches.ExtractMostSignificantBits();
+                        // Every vector begins and ends within one bitmap word.
+                        if ((matchBits & (Live[i >> 5] >> (i & 31))) != 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                else if (Vector128.IsHardwareAccelerated && count >= Vector128<TValue>.Count)
+                {
+                    Vector128<TValue> target = Vector128.Create(value);
+                    for (; i <= count - Vector128<TValue>.Count; i += Vector128<TValue>.Count)
+                    {
+                        Vector128<TValue> values = Vector128.LoadUnsafe(ref start, (nuint)i);
+                        Vector128<TValue> matches = nan ? Vector128.IsNaN(values) : Vector128.Equals(values, target);
+                        uint matchBits = matches.ExtractMostSignificantBits();
+                        if ((matchBits & (Live[i >> 5] >> (i & 31))) != 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                for (; i < count; i++)
+                {
+                    if ((Live[i >> 5] & (1u << (i & 31))) != 0 &&
+                        EqualityComparer<TValue>.Default.Equals(Values[i], value))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
         private struct Entry
         {
             public uint hashCode;
@@ -1919,7 +2069,7 @@ namespace System.Collections.Generic
 
                     if (entry.next >= -1)
                     {
-                        _current = new KeyValuePair<TKey, TValue>(entry.key, entry.value);
+                        _current = new KeyValuePair<TKey, TValue>(entry.key, _dictionary.ValueRef(ref entry, _index - 1));
                         return true;
                     }
                 }
@@ -2236,7 +2386,7 @@ namespace System.Collections.Generic
                 Entry[]? entries = _dictionary._entries;
                 for (int i = 0; i < count; i++)
                 {
-                    if (entries![i].next >= -1) array[index++] = entries[i].value;
+                    if (entries![i].next >= -1) array[index++] = _dictionary.ValueRef(ref entries[i], i);
                 }
             }
 
@@ -2309,7 +2459,7 @@ namespace System.Collections.Generic
                     {
                         for (int i = 0; i < count; i++)
                         {
-                            if (entries![i].next >= -1) objects[index++] = entries[i].value!;
+                            if (entries![i].next >= -1) objects[index++] = _dictionary.ValueRef(ref entries[i], i)!;
                         }
                     }
                     catch (ArrayTypeMismatchException)
@@ -2353,7 +2503,7 @@ namespace System.Collections.Generic
 
                         if (entry.next >= -1)
                         {
-                            _currentValue = entry.value;
+                            _currentValue = _dictionary.ValueRef(ref entry, _index - 1);
                             return true;
                         }
                     }
