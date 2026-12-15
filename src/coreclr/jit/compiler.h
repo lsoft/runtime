@@ -5908,6 +5908,8 @@ private:
                                    CORINFO_RESOLVED_TOKEN* constraint = nullptr);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
+    unsigned impTrySoaSpanFieldLoad(const CORINFO_RESOLVED_TOKEN& getter, const CORINFO_SIG_INFO& sig,
+                                    const BYTE* next, const BYTE* end);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);
     unsigned impGetSoaSegments(CORINFO_CLASS_HANDLE elementClass,
                                unsigned flags,

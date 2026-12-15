@@ -13,6 +13,7 @@ namespace SoaPrototype
 
 internal interface IFareRow
 {
+    long Fare { get; }
     Ticket AddFare(long amount);
 }
 
@@ -26,6 +27,8 @@ internal struct Ticket : IFareRow
     public long Cost;
     [SoaPrototype.Soa]
     public decimal Tax;
+
+    public readonly long Fare => Cost;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public Ticket AddFare(long amount)
@@ -2529,6 +2532,13 @@ internal static class SoaRowRefSmoke
         if (!Matches(list[1], third))
             throw new Exception("CollectionsMarshal.AsSpan did not write through to the list");
 
+        Span<Ticket> ordinary = stackalloc Ticket[2];
+        ordinary[1] = second;
+        CheckSpanFieldReads(view.Slice(1, 1), third);
+        CheckSpanFieldReads(ordinary.Slice(1, 1), second);
+        if (ReadListFare(list, 2) != first.Cost)
+            throw new Exception("Constrained list span getter did not read the requested column");
+
         try
         {
             ref Ticket raw = ref MemoryMarshal.GetArrayDataReference(rows);
@@ -2536,6 +2546,30 @@ internal static class SoaRowRefSmoke
                 throw new Exception("MemoryMarshal.GetArrayDataReference returned an unexpected row");
         }
         catch (PlatformNotSupportedException) when (expectSoa)
+        {
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ReadSpanCost(Span<Ticket> span, int index) => span[index].Cost;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static decimal ReadSpanTax(ReadOnlySpan<Ticket> span, int index) => span[index].Tax;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ReadListFare<T>(List<T> list, int index) where T : struct, IFareRow =>
+        CollectionsMarshal.AsSpan(list)[index].Fare;
+
+    private static void CheckSpanFieldReads(Span<Ticket> slice, Ticket expected)
+    {
+        if (ReadSpanCost(slice, 0) != expected.Cost || ReadSpanTax(slice, 0) != expected.Tax)
+            throw new Exception("Field reads did not respect the span slice and layout");
+        try
+        {
+            _ = ReadSpanCost(slice, slice.Length);
+            throw new Exception("Field read outside the span did not throw");
+        }
+        catch (IndexOutOfRangeException)
         {
         }
     }

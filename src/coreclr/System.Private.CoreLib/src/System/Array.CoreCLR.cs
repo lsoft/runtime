@@ -23,6 +23,7 @@ namespace System
         internal static bool MayHaveSoaLayout<T>() => typeof(T).IsValueType;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [Intrinsic]
         internal static bool HasSoaLayout<T>(T[] array) => MayHaveSoaLayout<T>() && HasSoaLayout((Array)array);
 
         // The anchor is a managed byref at the first byte after the method table.
