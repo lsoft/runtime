@@ -53,18 +53,36 @@ namespace System
         private static void DownHeapSoa<TKey, TValue>(
             TKey[] keys, TValue[]? items, int index, int root, int length, Comparison<TKey> comparison)
         {
-            while (root < (length >> 1))
+            int parents = length >> 1;
+            if (root >= parents)
+                return;
+
+            // The same key descends through the heap. Keep it and the chosen
+            // child as values so a swap doesn't gather either row again.
+            TKey key = keys[index + root];
+            do
             {
                 int child = root * 2 + 1;
-                if (child + 1 < length && comparison(keys[index + child], keys[index + child + 1]) < 0)
-                    child++;
+                TKey childKey = keys[index + child];
+                if (child + 1 < length)
+                {
+                    TKey rightKey = keys[index + child + 1];
+                    if (comparison(childKey, rightKey) < 0)
+                    {
+                        child++;
+                        childKey = rightKey;
+                    }
+                }
 
-                if (comparison(keys[index + root], keys[index + child]) >= 0)
+                if (comparison(key, childKey) >= 0)
                     break;
 
-                SwapSoa(keys, items, index + root, index + child);
+                keys[index + root] = childKey;
+                keys[index + child] = key;
+                SwapSoaItems(items, index + root, index + child);
                 root = child;
             }
+            while (root < parents);
         }
 
         private static void SwapSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int left, int right)
@@ -72,6 +90,11 @@ namespace System
             TKey key = keys[left];
             keys[left] = keys[right];
             keys[right] = key;
+            SwapSoaItems(items, left, right);
+        }
+
+        private static void SwapSoaItems<TValue>(TValue[]? items, int left, int right)
+        {
             if (items != null)
             {
                 TValue item = items[left];
