@@ -7329,16 +7329,21 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
         ((canAddOSRPatchpoints && JitConfig.TC_OnStackReplacement() > 0) || JitConfig.TC_PartialCompilation() > 0) &&
         (memchr(info.compCode, CEE_LDELEMA, info.compILCodeSize) != nullptr);
 #endif
-    if (!hasByrefLocals && !scanForPatchpoints)
+    const bool shortBridge = (info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0 &&
+        (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) == 0;
+    if (!hasByrefLocals && !scanForPatchpoints && !shortBridge)
         return nullptr;
 
-    SoaRefLocal* refs = hasByrefLocals ? new (this, CMK_ImpStack) SoaRefLocal[localCount] : nullptr;
+    constexpr unsigned maxShortArgs = 3;
+    SoaRefLocal* refs = hasByrefLocals || shortBridge
+        ? new (this, CMK_ImpStack) SoaRefLocal[localCount + (shortBridge ? maxShortArgs : 0)]
+        : nullptr;
+    unsigned bridgeArgumentStores = 0;
     CORINFO_CLASS_HANDLE bridgeElement = nullptr;
     const unsigned bridgeRowArg = (info.compFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0 ? 1 : 0;
     const unsigned bridgeFlags = info.compMethodInfo->args.flags;
     const bool bridgeValueFirst = (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0;
-    if (hasByrefLocals && (info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0 &&
-        (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) == 0)
+    if (hasByrefLocals && shortBridge)
     {
         CORINFO_SIG_INFO& sig = info.compMethodInfo->args;
         CORINFO_ARG_LIST_HANDLE arg = bridgeRowArg != 0 ? info.compCompHnd->getArgNext(sig.args) : sig.args;
@@ -7408,6 +7413,13 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
             const unsigned size = opcodeSizes[opcode];
             if (end - code < size)
                 return nullptr;
+
+            if (shortBridge && ((opcode == CEE_STARG) || (opcode == CEE_STARG_S)))
+            {
+                const unsigned arg = opcode == CEE_STARG ? getU2LittleEndian(code) : *code;
+                if (arg < maxShortArgs)
+                    bridgeArgumentStores |= 1u << arg;
+            }
 
             if (hasByrefLocals && ((opcode == CEE_LDLOCA) || (opcode == CEE_LDLOCA_S)))
             {
@@ -7484,8 +7496,29 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
         }
     }
 
-    if (!hasByrefLocals)
+    if (!hasByrefLocals && !shortBridge)
         return nullptr;
+
+    if (shortBridge && (bridgeFlags & CORINFO_SIGFLAG_SOA_MIXED_ARGS) == 0)
+    {
+        const unsigned rowArg = bridgeRowArg + bridgeValueFirst;
+        const bool twoRows = (bridgeFlags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0;
+        const unsigned rowStores = bridgeArgumentStores & ((1u << rowArg) | (twoRows ? (1u << (bridgeRowArg + 1)) : 0u));
+        if (rowStores != 0)
+        {
+            for (unsigned arg = 0; arg < maxShortArgs; arg++)
+            {
+                if ((rowStores & (1u << arg)) != 0)
+                {
+                    SoaRefLocal& ref = refs[localCount + arg];
+                    ref.raw = lvaGrabTemp(true DEBUGARG("Reassigned SoA argument byref"));
+                    lvaGetDesc(ref.raw)->lvType = TYP_BYREF;
+                }
+            }
+            for (unsigned local = 0; local < localCount; local++)
+                refs[local].hasOrdinaryStore = true;
+        }
+    }
 
     // A bridge result can become a row reference only if the call itself
     // can receive a logical reference, including the ref-reassignment case.
@@ -7773,8 +7806,12 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
             BADCODE("SoA managed ref bridge without SoA layout");
         bridgeArgument.array = compMapILargNum(bridgePhysicalRowArg);
         bridgeArgument.index = compMapILargNum(bridgePhysicalRowArg + 1);
-        if (bridgeHasMixedArgs)
-            bridgeArgument.raw = compMapILargNum(bridgePhysicalRowArg + 2);
+        auto shortArgumentRaw = [&](unsigned source, unsigned physical) {
+            if (bridgeHasMixedArgs)
+                return compMapILargNum(physical);
+            return soaRefs == nullptr ? BAD_VAR_NUM : soaRefs[info.compMethodInfo->locals.numArgs + source].raw;
+        };
+        bridgeArgument.raw = shortArgumentRaw(bridgeRowArg + bridgeValueFirst, bridgePhysicalRowArg + 2);
         if (bridgeHasSecondRef)
         {
             bridgeSecondArgument = bridgeArgument;
@@ -7791,8 +7828,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 BADCODE("Second SoA managed ref bridge argument without SoA layout");
             bridgeSecondArgument.array = compMapILargNum(secondSlot);
             bridgeSecondArgument.index = compMapILargNum(secondSlot + 1);
-            if (bridgeHasMixedArgs)
-                bridgeSecondArgument.raw = compMapILargNum(bridgePhysicalRowArg + 5);
+            bridgeSecondArgument.raw = shortArgumentRaw(bridgeRowArg + 1, bridgePhysicalRowArg + 5);
         }
     }
     const BYTE*                  soaStoreToken = nullptr;
@@ -7845,9 +7881,15 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
         }
         else
         {
+            if (!bridgeHasMixedArgs && bridgeArgument.IsMixed())
+                impStoreToTemp(bridgeArgument.raw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
             checkArrayIndex(bridgeArgument);
             if (bridgeHasSecondRef)
+            {
+                if (!bridgeHasMixedArgs && bridgeSecondArgument.IsMixed())
+                    impStoreToTemp(bridgeSecondArgument.raw, gtNewZeroConNode(TYP_BYREF), CHECK_SPILL_ALL);
                 checkArrayIndex(bridgeSecondArgument);
+            }
         }
     }
 
@@ -8188,6 +8230,36 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
         else if (bridgeHasValueArg && arg == bridgeRowArg + !bridgeValueFirst)
             return bridgeBoundValue ? 0u : bridgePhysicalRowArg + 2;
         return static_cast<unsigned>(BAD_VAR_NUM);
+    };
+    auto storeLogicalRef = [&](const SoaRefLocal& target) {
+        const SoaRefOperand* operand = impStackTop().seTypeInfo.GetSoaRefOperand();
+        impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref reassignment"));
+        if (operand != nullptr)
+        {
+            if (operand->elementClass != target.elementClass || (operand->raw != BAD_VAR_NUM && !target.IsMixed()))
+                BADCODE("Incompatible reassignment of a SoA row reference");
+
+            impPopStack(1);
+            impStoreToTemp(target.array, gtNewLclvNode(operand->array, TYP_REF), CHECK_SPILL_ALL);
+            impStoreToTemp(target.index, gtNewLclvNode(operand->index, TYP_I_IMPL), CHECK_SPILL_ALL);
+            if (target.IsMixed())
+            {
+                GenTree* raw = operand->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF)
+                                                         : gtNewLclvNode(operand->raw, TYP_BYREF);
+                impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
+            }
+        }
+        else
+        {
+            if (!target.IsMixed())
+                BADCODE("Reassignment of a SoA row reference");
+
+            GenTree* raw = impPopStack().val;
+            if (!raw->TypeIs(TYP_BYREF))
+                BADCODE("Invalid ordinary reference assigned to a mixed SoA reference");
+            impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
+            impStoreToTemp(target.array, gtNewNull(), CHECK_SPILL_ALL);
+        }
     };
     const SoaRefLocal* soaRefStore = nullptr;
     const BYTE* soaBridgeReturnToken = nullptr;
@@ -8916,6 +8988,18 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
             STARG:
                 if (isSoaBridge)
                 {
+                    const SoaRefLocal* target = nullptr;
+                    if (generalBridge && lclNum >= bridgeRowArg && lclNum - bridgeRowArg < generalCount)
+                        target = &generalRows[lclNum - bridgeRowArg];
+                    else if (!generalBridge && lclNum == bridgeRowArg + bridgeValueFirst)
+                        target = &bridgeArgument;
+                    else if (!generalBridge && bridgeHasSecondRef && lclNum == bridgeRowArg + 1)
+                        target = &bridgeSecondArgument;
+                    if (target != nullptr && target->IsLogical())
+                    {
+                        storeLogicalRef(*target);
+                        break;
+                    }
                     lclNum = physicalOrdinaryArgument(lclNum);
                     if (lclNum == BAD_VAR_NUM)
                         BADCODE("Reassignment of a logical SoA argument");
@@ -9007,36 +9091,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 }
                 if ((soaRefs != nullptr) && (lclNum < info.compMethodInfo->locals.numArgs) && soaRefs[lclNum].IsLogical())
                 {
-                    const SoaRefLocal& target = soaRefs[lclNum];
-                    const SoaRefOperand* operand = impStackTop().seTypeInfo.GetSoaRefOperand();
-                    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ref local reassignment"));
-                    if (operand != nullptr)
-                    {
-                        if ((operand->elementClass != target.elementClass) ||
-                            ((operand->raw != BAD_VAR_NUM) && !target.IsMixed()))
-                            BADCODE("Incompatible reassignment of a SoA row reference");
-
-                        impPopStack(1);
-                        impStoreToTemp(target.array, gtNewLclvNode(operand->array, TYP_REF), CHECK_SPILL_ALL);
-                        impStoreToTemp(target.index, gtNewLclvNode(operand->index, TYP_I_IMPL), CHECK_SPILL_ALL);
-                        if (target.IsMixed())
-                        {
-                            GenTree* raw = operand->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF)
-                                                                     : gtNewLclvNode(operand->raw, TYP_BYREF);
-                            impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
-                        }
-                    }
-                    else
-                    {
-                        if (!target.IsMixed())
-                            BADCODE("Reassignment of a SoA row reference");
-
-                        GenTree* raw = impPopStack().val;
-                        if (!raw->TypeIs(TYP_BYREF))
-                            BADCODE("Invalid ordinary reference assigned to a mixed SoA reference");
-                        impStoreToTemp(target.raw, raw, CHECK_SPILL_ALL);
-                        impStoreToTemp(target.array, gtNewNull(), CHECK_SPILL_ALL);
-                    }
+                    storeLogicalRef(soaRefs[lclNum]);
                     break;
                 }
                 if (compIsForInlining())

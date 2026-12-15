@@ -798,6 +798,14 @@ internal static class SoaRowRefSmoke
         if (fieldResultRows[0].Cost != initial.Cost + 2 || fieldResultHolder.Value.Cost != initial.Cost + 2 ||
             smallResultRows[0].Cost != initial.Cost + 6)
             throw new Exception("Calls returning different ref types lost an alias");
+        Ticket[] reboundRows = [initial, initial];
+        var reboundHolder = new TicketHolder { Value = initial };
+        UseReboundRow(reboundRows, reboundHolder, false);
+        UseReboundRow(reboundRows, reboundHolder, true);
+        UseShortReboundRow(reboundRows, reboundHolder);
+        if (reboundRows[0].Cost != initial.Cost || reboundRows[1].Cost != initial.Cost + 1 ||
+            reboundHolder.Value.Cost != initial.Cost + 2)
+            throw new Exception("Reassigning a ref parameter changed the original alias");
         return rows[1].Cost == 117 && getterHolder.Value.Cost == initial.Cost + 9 ? 0 : 10;
     }
 
@@ -2036,6 +2044,44 @@ internal static class SoaRowRefSmoke
         if (useArray)
             return ref rows[1];
         return ref holder.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseReboundRow(Ticket[] rows, TicketHolder holder, bool selectArray)
+    {
+        ref Ticket result = ref RebindRow(ref rows[0], rows, holder, selectArray);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket RebindRow(ref Ticket row, Ticket[] rows, TicketHolder holder, bool selectArray)
+    {
+        row = ref (selectArray ? ref rows[1] : ref holder.Value);
+        try
+        {
+            row = ref rows[rows.Length];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseShortReboundRow(Ticket[] rows, TicketHolder holder)
+    {
+        ref Ticket result = ref RebindShortRow(ref rows[0], holder);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket RebindShortRow(ref Ticket row, TicketHolder holder)
+    {
+        row = ref holder.Value;
+        return ref row;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
