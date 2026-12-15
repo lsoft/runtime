@@ -5176,7 +5176,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     bool returnsRef;
     TypeHandle element = GetSoaRefEntryElement(original, &returnsRef, dispatchDeclaration);
     if (element.IsNull() || (mixedResult && !returnsRef) ||
-        ((mixedResult || mixedArgs) && (delegateReceiver || IsSoaRefDelegateDeclaration(original))))
+        (mixedResult && !mixedArgs && (delegateReceiver || IsSoaRefDelegateDeclaration(original))))
         return nullptr;
 
     MetaSig sourceSig(original);

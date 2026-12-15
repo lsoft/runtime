@@ -63,13 +63,15 @@ internal static unsafe partial class VirtualDispatchHelpers
     private const int SoaRowRefUncachedDelegate = 1;
     private const int SoaRowRefSharedOrdinaryMethod = 3;
 
-    private static nint[] ResolveSoaRowMulticastTargets(Delegate[] targets)
+    private const int SoaRowRefUncachedDelegatePair = 4;
+
+    private static nint[] ResolveSoaRowMulticastTargets(Delegate[] targets, int lookupKind = SoaRowRefUncachedDelegate)
     {
         var entries = new nint[targets.Length];
         for (int i = 0; i < targets.Length; i++)
         {
             object target = targets[i];
-            entries[i] = ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref target), SoaRowRefUncachedDelegate, 0);
+            entries[i] = ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref target), lookupKind, 0);
         }
         return entries;
     }
@@ -108,6 +110,51 @@ internal static unsafe partial class VirtualDispatchHelpers
         {
             var call = (delegate* managed<object?, T[], nint, TResult>)entries[i];
             result = call(targets[i].SoaRowDelegateReceiver, array, index);
+        }
+        return result;
+    }
+
+    private static T[]? InvokeSoaRowPairMulticast<T, TSecond>(
+        object receiver, T[]? array, nint index, ref T raw, TSecond[]? second, nint secondIndex, ref TSecond secondRaw,
+        out nint resultIndex, out ByReference resultRaw)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets, SoaRowRefUncachedDelegatePair);
+        T[]? result = array;
+        resultIndex = index;
+        resultRaw = default;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[]?, nint, ref T, TSecond[]?, nint, ref TSecond,
+                out nint, out ByReference, T[]?>)entries[i];
+            result = call(targets[i].SoaRowDelegateReceiver, array, index, ref raw, second, secondIndex, ref secondRaw,
+                out resultIndex, out resultRaw);
+        }
+        return result;
+    }
+
+    private static void InvokeSoaRowPairMulticastVoid<T, TSecond>(
+        object receiver, T[]? array, nint index, ref T raw, TSecond[]? second, nint secondIndex, ref TSecond secondRaw)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets, SoaRowRefUncachedDelegatePair);
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[]?, nint, ref T, TSecond[]?, nint, ref TSecond, void>)entries[i];
+            call(targets[i].SoaRowDelegateReceiver, array, index, ref raw, second, secondIndex, ref secondRaw);
+        }
+    }
+
+    private static TResult InvokeSoaRowPairMulticastValue<T, TSecond, TResult>(
+        object receiver, T[]? array, nint index, ref T raw, TSecond[]? second, nint secondIndex, ref TSecond secondRaw)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets, SoaRowRefUncachedDelegatePair);
+        TResult result = default!;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var call = (delegate* managed<object?, T[]?, nint, ref T, TSecond[]?, nint, ref TSecond, TResult>)entries[i];
+            result = call(targets[i].SoaRowDelegateReceiver, array, index, ref raw, second, secondIndex, ref secondRaw);
         }
         return result;
     }

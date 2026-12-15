@@ -307,6 +307,7 @@ internal static class SoaRowRefSmoke
         if (CallSoaDelegate(closedRows, first + returnOther, second: true) != initial.Cost + 1 ||
             closedRows[1].Cost != replacement.Cost + 112 || multicastOtherRows[0].Cost != initial.Cost + 1)
             return 83;
+        RunPairMulticast(initial);
         OrdinaryMutation throwFromDelegate = ThrowThroughDelegate;
         try
         {
@@ -1288,8 +1289,126 @@ internal static class SoaRowRefSmoke
     private delegate ref Ticket OpenMutation(FinalRowRefReceiver receiver, ref Ticket row);
     private delegate void VoidMutation(ref Ticket row);
     private delegate Ticket SnapshotMutation(ref Ticket row);
+    private delegate ref Ticket PairMutation(ref Ticket left, ref SmallTicket right);
+    private delegate void PairVoidMutation(ref Ticket left, ref SmallTicket right);
+    private delegate Ticket PairSnapshotMutation(ref Ticket left, ref SmallTicket right);
 
     private static Ticket[] multicastOtherRows = Array.Empty<Ticket>();
+
+    private static void RunPairMulticast(Ticket initial)
+    {
+        Ticket[] left = [initial];
+        SmallTicket[] right = [new SmallTicket { Cost = 10 }];
+        PairMutation first = PairReturnFirst;
+        PairMutation last = PairReturnOther;
+        multicastOtherRows = [initial];
+        CallPairReturn(first + last, left, right);
+        if (left[0].Cost != initial.Cost + 3 || right[0].Cost != 22 ||
+            multicastOtherRows[0].Cost != initial.Cost + 1)
+            throw new Exception("Pair multicast did not return the final alias");
+
+        PairVoidMutation increment = PairIncrement;
+        CallPairVoid(increment + increment, left, right);
+        PairSnapshotMutation snapshot = PairSnapshot;
+        if (CallPairSnapshot(snapshot + snapshot, left, right).Cost != initial.Cost + 6 ||
+            left[0].Cost != initial.Cost + 7 || right[0].Cost != 26)
+            throw new Exception("Pair multicast did not pass both aliases in order");
+
+        for (int mask = 0; mask != 4; mask++)
+        {
+            left[0] = initial;
+            right[0].Cost = 10;
+            var holder = new TicketHolder { Value = initial, Small = new SmallTicket { Cost = 10 } };
+            CallPairMixed(first + first, left, right, holder, mask);
+            if (left[0].Cost != initial.Cost + ((mask & 1) != 0 ? 3 : 0) ||
+                holder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 3 : 0) ||
+                right[0].Cost != 10 + ((mask & 2) != 0 ? 2 : 0) ||
+                holder.Small.Cost != 10 + ((mask & 2) == 0 ? 2 : 0))
+                throw new Exception("Pair multicast lost an ordinary or split alias");
+            var receiver = new PairClosedReceiver();
+            PairMutation closed = receiver.Update;
+            CallPairMixed(first + closed, left, right, holder, mask);
+            CallPairMixed(closed, left, right, holder, mask);
+            if (receiver.Calls != 2 ||
+                left[0].Cost != initial.Cost + ((mask & 1) != 0 ? 14 : 0) ||
+                holder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 14 : 0) ||
+                right[0].Cost != 10 + ((mask & 2) != 0 ? 13 : 0) ||
+                holder.Small.Cost != 10 + ((mask & 2) == 0 ? 13 : 0))
+                throw new Exception("Pair delegate lost its closed receiver");
+        }
+    }
+
+    private sealed class PairClosedReceiver
+    {
+        public int Calls;
+
+        public ref Ticket Update(ref Ticket left, ref SmallTicket right)
+        {
+            Calls++;
+            left.Cost += 4;
+            right.Cost += 5;
+            return ref left;
+        }
+    }
+
+    private static ref Ticket PairReturnFirst(ref Ticket left, ref SmallTicket right)
+    {
+        PairIncrement(ref left, ref right);
+        return ref left;
+    }
+
+    private static ref Ticket PairReturnOther(ref Ticket left, ref SmallTicket right)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        left.Cost += 2;
+        right.Cost *= 2;
+        return ref multicastOtherRows[0];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PairIncrement(ref Ticket left, ref SmallTicket right)
+    {
+        left.Cost++;
+        right.Cost++;
+    }
+
+    private static Ticket PairSnapshot(ref Ticket left, ref SmallTicket right)
+    {
+        Ticket snapshot = left;
+        PairIncrement(ref left, ref right);
+        return snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallPairReturn(PairMutation callback, Ticket[] left, SmallTicket[] right)
+    {
+        ref Ticket result = ref callback(ref left[0], ref right[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallPairMixed(PairMutation callback, Ticket[] left, SmallTicket[] right,
+                                      TicketHolder holder, int mask)
+    {
+        ref Ticket first = ref holder.Value;
+        if ((mask & 1) != 0)
+            first = ref left[0];
+        ref SmallTicket second = ref holder.Small;
+        if ((mask & 2) != 0)
+            second = ref right[0];
+        ref Ticket result = ref callback(ref first, ref second);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallPairVoid(PairVoidMutation callback, Ticket[] left, SmallTicket[] right) =>
+        callback(ref left[0], ref right[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket CallPairSnapshot(PairSnapshotMutation callback, Ticket[] left, SmallTicket[] right) =>
+        callback(ref left[0], ref right[0]);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket ReturnOtherThroughDelegate(ref Ticket row)

@@ -7200,21 +7200,23 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
         if (impGetSoaRefBridge(callCode, end, &mixedElement, &mixedBridge, true) && (mixedElement == element))
             bridge = mixedBridge;
     }
-    const bool needsMixedArgs = hasSecondRef && ((row == nullptr) || (second == nullptr) ||
+    const bool delegatePair = hasSecondRef && (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0;
+    const bool needsMixedArgs = hasSecondRef && (delegatePair || (row == nullptr) || (second == nullptr) ||
                                                (row->raw != BAD_VAR_NUM) || (second->raw != BAD_VAR_NUM));
     bool mixedArgs = false;
     if (needsMixedArgs)
     {
         CORINFO_CALL_INFO mixedBridge;
         CORINFO_CLASS_HANDLE mixedElement;
-        const bool mixedResult = (bridge.sig.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0;
+        const bool mixedResult = (delegatePair && returnsRef) ||
+                                 (bridge.sig.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0;
         if (impGetSoaRefBridge(callCode, end, &mixedElement, &mixedBridge, mixedResult, true) &&
             (mixedElement == element))
         {
             bridge = mixedBridge;
             mixedArgs = true;
         }
-        else if ((row == nullptr) || (second == nullptr))
+        else if (delegatePair || (row == nullptr) || (second == nullptr))
         {
             return false;
         }
