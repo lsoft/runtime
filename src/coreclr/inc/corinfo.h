@@ -689,6 +689,7 @@ enum CorInfoCallConv
     CORINFO_CALLCONV_EXPLICITTHIS=0x40,
     CORINFO_CALLCONV_PARAMTYPE  = 0x80,     // Passed last. Same as CORINFO_GENERICS_CTXT_FROM_PARAMTYPEARG
     CORINFO_CALLCONV_ASYNCCALL  = 0x100,    // Is this a call with async calling convention?
+    CORINFO_CALLCONV_SOA_VALUE_FIRST = 0x200, // Source IL has the ordinary argument before the row ref.
 
 };
 

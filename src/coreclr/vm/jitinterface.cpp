@@ -4962,9 +4962,13 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
     if (sig.NumFixedArgs() == 2)
     {
         sig.NextArg();
+        if (!sig.GetLastTypeHandleThrowing().IsByRef())
+            signature->callConv = static_cast<CorInfoCallConv>(signature->callConv | CORINFO_CALLCONV_SOA_VALUE_FIRST);
         sig.NextArg();
-        signature->flags |= sig.GetLastTypeHandleThrowing().IsByRef() ? CORINFO_SIGFLAG_SOA_SECOND_REF_ARG
-                                                                    : CORINFO_SIGFLAG_SOA_VALUE_ARG;
+        signature->flags |= (signature->callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) == 0 &&
+                                    sig.GetLastTypeHandleThrowing().IsByRef()
+                                ? CORINFO_SIGFLAG_SOA_SECOND_REF_ARG
+                                : CORINFO_SIGFLAG_SOA_VALUE_ARG;
     }
 }
 
@@ -4989,6 +4993,18 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     TypeHandle result = sig.GetRetTypeHandleThrowing();
     sig.NextArg();
     TypeHandle argument = sig.GetLastTypeHandleThrowing();
+    TypeHandle extra;
+    if (sig.NumFixedArgs() == 2)
+    {
+        sig.NextArg();
+        extra = sig.GetLastTypeHandleThrowing();
+        if (!argument.IsByRef() && extra.IsByRef())
+        {
+            TypeHandle value = argument;
+            argument = extra;
+            extra = value;
+        }
+    }
     const bool isRefResult = result.IsByRef();
     const bool ordinaryResult = sig.IsReturnTypeVoid() ||
         CorTypeInfo::IsObjRef(result.GetSignatureCorElementType()) ||
@@ -4997,8 +5013,6 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         return TypeHandle();
     if (sig.NumFixedArgs() == 2)
     {
-        sig.NextArg();
-        TypeHandle extra = sig.GetLastTypeHandleThrowing();
         if (extra.IsByRef())
         {
             TypeHandle secondElement = extra.GetTypeParam();
@@ -5066,8 +5080,9 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     if (sourceSig.NumFixedArgs() == 2)
     {
         sourceSig.NextArg();
+        TypeHandle firstArg = sourceSig.GetLastTypeHandleThrowing();
         sourceSig.NextArg();
-        extraArg = sourceSig.GetLastTypeHandleThrowing();
+        extraArg = firstArg.IsByRef() ? sourceSig.GetLastTypeHandleThrowing() : firstArg;
     }
     const bool hasSecondRef = !extraArg.IsNull() && extraArg.IsByRef();
     if (mixedArgs && !hasSecondRef)

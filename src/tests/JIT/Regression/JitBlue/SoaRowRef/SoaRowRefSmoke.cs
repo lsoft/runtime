@@ -458,6 +458,27 @@ internal static class SoaRowRefSmoke
         ChangeSelectedArrayRow(pureLeft, pureRight);
         if (pureLeft[0].Cost != initial.Cost + 100 || !Matches(pureRight[0], replacement))
             return 73;
+        foreach (bool useArray in new[] { false, true })
+        {
+            Ticket[] orderedRows = [initial];
+            var orderedHolder = new TicketHolder { Value = initial };
+            if (CallWithLeadingValue(orderedRows, orderedHolder, useArray) != initial.Cost + 11 ||
+                orderedRows[0].Cost != initial.Cost + (useArray ? 11 : 0) ||
+                orderedHolder.Value.Cost != initial.Cost + (useArray ? 0 : 11))
+                return 76;
+        }
+        Ticket[] leadingValueRows = [initial];
+        int initialLeadingValueCount = leadingValueCount;
+        try
+        {
+            CallArrayWithLeadingValue(leadingValueRows, leadingValueRows.Length);
+            return 77;
+        }
+        catch (IndexOutOfRangeException)
+        {
+            if (leadingValueCount != initialLeadingValueCount + 1 || !Matches(leadingValueRows[0], initial))
+                return 78;
+        }
         foreach (bool useLeftArray in new[] { false, true })
         {
             foreach (bool useRightArray in new[] { false, true })
@@ -1381,6 +1402,36 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeSelectedArrayRow(Ticket[] a, Ticket[] b) =>
         SelectRow(ref a[0], ref b[0]).Cost += 100;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithLeadingValue(Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        return UpdateWithLeadingValue(GetLeadingValue(), ref row).Cost;
+    }
+
+    private static int leadingValueCount;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long GetLeadingValue()
+    {
+        leadingValueCount++;
+        return 11;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallArrayWithLeadingValue(Ticket[] rows, int index) =>
+        UpdateWithLeadingValue(GetLeadingValue(), ref rows[index]).Cost;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket UpdateWithLeadingValue(long value, ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += value;
+        return ref row;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeDifferentRows(Ticket[] full, SmallTicket[] small, TicketHolder holder,
