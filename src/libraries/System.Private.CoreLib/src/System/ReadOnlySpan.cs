@@ -98,6 +98,18 @@ namespace System
 #endif
         }
 
+        internal bool TryGetGreaterThanPredicateColumn<TValue>(Func<T, bool> predicate, T[]? rows, int start,
+                                                            out ReadOnlySpan<TValue> column, out TValue threshold)
+        {
+#if CORECLR
+            return Array.TryGetGreaterThanPredicateColumn(this, predicate, rows, start, out column, out threshold);
+#else
+            column = default;
+            threshold = default!;
+            return false;
+#endif
+        }
+
         internal bool TryGetSoaSelectorColumn<TResult>(T[] rows, Func<T, TResult> selector,
                                                       int start, out ReadOnlySpan<TResult> column)
         {

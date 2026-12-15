@@ -11,6 +11,7 @@
       <method name="GetSoaRows" />
       <method name="SequenceEqualPrepared" />
       <method name="TryGetSoaSelectorColumn" />
+      <method name="TryGetGreaterThanPredicateColumn" />
     </type>
     <!-- CoreCLR resolves these dispatchers by name or calls them from generated IL. -->
     <type fullname="System.Runtime.CompilerServices.VirtualDispatchHelpers">

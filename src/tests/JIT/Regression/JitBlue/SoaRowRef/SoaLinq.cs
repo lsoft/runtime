@@ -153,9 +153,99 @@ internal static class SoaLinq
             Check<LinqRow3>(expected, expectSoa);
         }
         CheckDirectSelectors(expectSoa);
+        CheckGreaterThanScans();
         CheckPaddedSequenceEqual(expectSoa);
         CheckDecimalSequenceEqual(expectSoa);
         Console.WriteLine($"LINQ correctness passed with SoA {(expectSoa ? "enabled" : "disabled")}.");
+    }
+
+    private struct FloatingScanRow
+    {
+        public int Id;
+        [SoaPrototype.Soa] public float Single;
+        [SoaPrototype.Soa] public double Double;
+    }
+
+    private struct IntegerScanRow
+    {
+        public int Id;
+        [SoaPrototype.Soa] public int Int;
+        [SoaPrototype.Soa] public long Long;
+    }
+
+    private static void CheckGreaterThanScans()
+    {
+        const int length = 513;
+        FloatingScanRow[] rows = new FloatingScanRow[length];
+        float[] singles = new float[length];
+        double[] doubles = new double[length];
+        for (int i = 0; i < length; i++)
+        {
+            float value = (i % 7) switch
+            {
+                0 => float.NaN,
+                1 => -0f,
+                2 => 0f,
+                3 => float.NegativeInfinity,
+                4 => float.PositiveInfinity,
+                5 => -1f,
+                _ => float.Epsilon,
+            };
+            singles[i] = value;
+            doubles[i] = value;
+            rows[i] = new FloatingScanRow { Id = i, Single = value, Double = value };
+        }
+
+        CheckGreaterThanScan(singles, static x => x > 0f, 146, 4);
+        CheckGreaterThanScan(new List<double>(doubles), static x => x > 0d, 146, 4);
+        CheckGreaterThanScan(rows, static x => x.Single > 0f, 146, 4);
+        CheckGreaterThanScan(new List<FloatingScanRow>(rows), static x => x.Double > 0d, 146, 4);
+        Require(rows.First(static x => x.Double > 0d).Id == 4, "First must return the complete matching row");
+        CheckGreaterThanScan(singles, static x => x > 1f, 73, 4);
+        CheckGreaterThanScan(new List<double>(doubles), static x => x > 1d, 73, 4);
+        CheckGreaterThanScan(rows, static x => x.Single > 1f, 73, 4);
+        CheckGreaterThanScan(new List<FloatingScanRow>(rows), static x => x.Double > 1d, 73, 4);
+        CheckGreaterThanScan(rows, static x => x.Double > double.NaN, 0, -1);
+
+        double threshold = 1;
+        Func<FloatingScanRow, bool> captured = x => x.Double > threshold;
+        CheckGreaterThanScan(rows, captured, 73, 4);
+        threshold = -0.5;
+        CheckGreaterThanScan(rows, captured, 293, 1);
+
+        Array.Fill(doubles, -0d);
+        CheckGreaterThanScan(doubles, static x => x > 0d, 0, -1);
+        doubles[^1] = double.Epsilon;
+        CheckGreaterThanScan(doubles, static x => x > 0d, 1, length - 1);
+        Array.Fill(doubles, double.PositiveInfinity);
+        CheckGreaterThanScan(doubles, static x => x > 0d, length, 0);
+
+        int calls = 0;
+        Require(rows.Any(row => ++calls == 2 && row.Id == 1) && calls == 2,
+            "Any must preserve delegate side effects and stop at the first match");
+
+        IntegerScanRow[] integers = new IntegerScanRow[length];
+        int[] ints = new int[length];
+        long[] longs = new long[length];
+        ints[^1] = int.MaxValue;
+        longs[^1] = long.MaxValue;
+        integers[^1] = new IntegerScanRow { Id = length - 1, Int = ints[^1], Long = longs[^1] };
+        CheckGreaterThanScan(ints, static x => x > 128, 1, length - 1);
+        CheckGreaterThanScan(new List<long>(longs), static x => x > 4_294_967_295L, 1, length - 1);
+        CheckGreaterThanScan(integers, static x => x.Int > 1, 1, length - 1);
+        CheckGreaterThanScan(integers, static x => x.Int > -100, length, 0);
+        CheckGreaterThanScan(integers, static x => x.Long > 1L, 1, length - 1);
+        CheckGreaterThanScan(integers, static x => x.Long > 9_000_000_000L, 1, length - 1);
+        Require(integers.First(static x => x.Long > 1L).Id == length - 1, "First must preserve an ordinary row field");
+    }
+
+    private static void CheckGreaterThanScan<T>(IEnumerable<T> values, Func<T, bool> predicate, int count, int first)
+    {
+        Require(values.Count(predicate) == count, "Greater-than Count");
+        Require(values.Any(predicate) == (first >= 0), "Greater-than Any");
+        Require(values.All(predicate) == (count == values.Count()), "Greater-than All");
+        Require(EqualityComparer<T>.Default.Equals(values.FirstOrDefault(predicate), first < 0 ? default : values.ElementAt(first)),
+            "Greater-than FirstOrDefault");
     }
 
     private static void CheckDecimalSequenceEqual(bool expectSoa)
