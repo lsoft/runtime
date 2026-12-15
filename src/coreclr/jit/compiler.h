@@ -5909,6 +5909,14 @@ private:
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);
+    unsigned impGetSoaSegments(CORINFO_CLASS_HANDLE elementClass,
+                               unsigned flags,
+                               unsigned* segmentWidths,
+                               unsigned& rowSize,
+                               uint32_t& wideFields);
+    void impTransferSoaSegment(unsigned row, unsigned segment, unsigned prefix, unsigned width,
+                               uint32_t wideFields, bool store);
+    GenTree* impSoaStridedIntrinsic(NamedIntrinsic intrinsic, CORINFO_SIG_INFO* sig);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags, bool store);
     GenTree* impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
                               GenTree* array, GenTree* index, GenTree* value, unsigned raw = BAD_VAR_NUM);

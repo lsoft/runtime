@@ -6344,6 +6344,95 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
     return impSoaArrayAccess(elementClass, flags, array, index, value);
 }
 
+// Decode the segment layout published by the VM for an eligible element type.
+unsigned Compiler::impGetSoaSegments(CORINFO_CLASS_HANDLE elementClass,
+                                     unsigned flags,
+                                     unsigned* segmentWidths,
+                                     unsigned& rowSize,
+                                     uint32_t& wideFields)
+{
+    unsigned columnWidths[32] = {};
+    wideFields = 0;
+    rowSize = info.compCompHnd->getClassSize(elementClass);
+    const unsigned coldRowSize =
+        ((flags & CORINFO_FLG_SOA_OFFSET_LOW_MASK) | ((flags & CORINFO_FLG_SOA_OFFSET_HIGH_MASK) >> 4)) * 4;
+    assert(rowSize <= 128 && rowSize % 4 == 0 && coldRowSize < rowSize);
+
+    // Both VM and CoreLib use the managed field offsets as the segment prefixes.
+    // The width of a column is its field size. A gap is a separate padding segment.
+    const unsigned fieldCount = info.compCompHnd->getClassNumInstanceFields(elementClass);
+    for (unsigned i = 0; i < fieldCount; i++)
+    {
+        CORINFO_FIELD_HANDLE field = info.compCompHnd->getFieldInClass(elementClass, i);
+        CORINFO_CLASS_HANDLE fieldClass = nullptr;
+        CorInfoType fieldType = info.compCompHnd->getFieldType(field, &fieldClass, elementClass);
+        const unsigned offset = info.compCompHnd->getFieldOffset(field);
+        const bool wide = fieldType == CORINFO_TYPE_LONG || fieldType == CORINFO_TYPE_DOUBLE;
+        const unsigned size =
+            fieldType == CORINFO_TYPE_VALUECLASS ? info.compCompHnd->getClassSize(fieldClass) : (wide ? 8 : 4);
+        if (wide || size == 16)
+        {
+            // Eligible 16-byte value-type fields are decimal. Keep its two
+            // eight-byte halves in the same transfer format as a long column.
+            wideFields |= 1u << (offset / 4);
+            if (size == 16)
+                wideFields |= 1u << (offset / 4 + 2);
+        }
+        if (offset >= coldRowSize)
+            columnWidths[offset / 4] = size;
+    }
+
+    // The ordinary prefix is contiguous. A 16-byte prefix can be moved in
+    // two chunks regardless of how its individual fields are split.
+    if (coldRowSize == 16)
+        wideFields |= 0b0101;
+
+    unsigned count = 0;
+    for (unsigned prefix = 0; prefix < rowSize;)
+    {
+        unsigned width = prefix < coldRowSize ? coldRowSize : columnWidths[prefix / 4];
+        if (width == 0)
+        {
+            // Coalesce contiguous padding into a segment, including explicit trailing Size.
+            width = 4;
+            while (prefix + width < rowSize && columnWidths[(prefix + width) / 4] == 0)
+                width += 4;
+        }
+
+        segmentWidths[count++] = width;
+        prefix += width;
+    }
+    return count;
+}
+
+void Compiler::impTransferSoaSegment(unsigned row, unsigned segment, unsigned prefix, unsigned width,
+                                     uint32_t wideFields, bool store)
+{
+    for (unsigned offset = 0; offset < width;)
+    {
+        const unsigned fieldOffset = prefix + offset;
+        const bool wide = (wideFields & (1u << (fieldOffset / 4))) != 0;
+        const var_types transferType = wide ? TYP_LONG : TYP_INT;
+        GenTree* address = gtNewLclvNode(segment, TYP_BYREF);
+        if (offset != 0)
+            address = gtNewOperNode(GT_ADD, TYP_BYREF, address, gtNewIconNode(offset, TYP_I_IMPL));
+
+        GenTree* transfer;
+        if (store)
+        {
+            GenTree* field = gtNewLclFldNode(row, transferType, fieldOffset);
+            transfer = gtNewStoreIndNode(transferType, address, field, GTF_IND_NONFAULTING);
+        }
+        else
+        {
+            GenTree* field = gtNewIndir(transferType, address, GTF_IND_NONFAULTING);
+            transfer = gtNewStoreLclFldNode(row, transferType, fieldOffset, field);
+        }
+        impAppendTree(transfer, CHECK_SPILL_ALL, impCurStmtDI);
+        offset += wide ? 8 : 4;
+    }
+}
+
 GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
                                     GenTree* array, GenTree* index, GenTree* value, unsigned raw)
 {
@@ -6359,31 +6448,10 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
         impStoreToTemp(rowTemp, value, CHECK_SPILL_ALL);
     }
 
-    const unsigned rowSize = info.compCompHnd->getClassSize(elementClass);
-    const unsigned coldRowSize =
-        ((flags & CORINFO_FLG_SOA_OFFSET_LOW_MASK) | ((flags & CORINFO_FLG_SOA_OFFSET_HIGH_MASK) >> 4)) * 4;
-    assert(rowSize <= 128 && rowSize % 4 == 0 && coldRowSize < rowSize);
-
-    // Both VM and CoreLib use the managed field offsets as the segment prefixes.
-    // The width of a column is its field size. A gap is a separate padding segment.
-    unsigned columnWidths[32] = {};
-    uint32_t wideFields = 0;
-    const unsigned fieldCount = info.compCompHnd->getClassNumInstanceFields(elementClass);
-    for (unsigned i = 0; i < fieldCount; i++)
-    {
-        CORINFO_FIELD_HANDLE field = info.compCompHnd->getFieldInClass(elementClass, i);
-        CORINFO_CLASS_HANDLE fieldClass = nullptr;
-        CorInfoType fieldType = info.compCompHnd->getFieldType(field, &fieldClass, elementClass);
-        const unsigned offset = info.compCompHnd->getFieldOffset(field);
-        const bool wide = fieldType == CORINFO_TYPE_LONG || fieldType == CORINFO_TYPE_DOUBLE;
-        if (wide)
-            wideFields |= 1u << (offset / 4);
-        if (offset >= coldRowSize)
-        {
-            columnWidths[offset / 4] =
-                fieldType == CORINFO_TYPE_VALUECLASS ? info.compCompHnd->getClassSize(fieldClass) : (wide ? 8 : 4);
-        }
-    }
+    unsigned rowSize;
+    unsigned segmentWidths[32];
+    uint32_t wideFields;
+    unsigned segmentCount = impGetSoaSegments(elementClass, flags, segmentWidths, rowSize, wideFields);
 
     // Preserve a narrow int index for range analysis. Widen only for the address arithmetic.
     const var_types indexType = genActualType(index);
@@ -6417,17 +6485,10 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
         impStoreToTemp(firstAddressTemp, checkedAddress, CHECK_SPILL_ALL);
     }
 
-    for (unsigned prefix = 0; prefix < rowSize;)
+    unsigned prefix = 0;
+    for (unsigned segment = 0; segment < segmentCount; segment++)
     {
-        unsigned width = prefix < coldRowSize ? coldRowSize : columnWidths[prefix / 4];
-        if (width == 0)
-        {
-            // Coalesce contiguous padding into a segment, including explicit trailing Size.
-            width = 4;
-            while (prefix + width < rowSize && columnWidths[(prefix + width) / 4] == 0)
-                width += 4;
-        }
-
+        const unsigned width = segmentWidths[segment];
         GenTree* address = gtNewLclvNode(firstAddressTemp, TYP_BYREF);
         if (prefix != 0)
         {
@@ -6451,33 +6512,83 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
         unsigned segmentTemp = lvaGrabTemp(true DEBUGARG("SoA segment address"));
         impStoreToTemp(segmentTemp, address, CHECK_SPILL_ALL);
 
-        for (unsigned offset = 0; offset < width;)
-        {
-            const unsigned fieldOffset = prefix + offset;
-            const bool wide = (wideFields & (1u << (fieldOffset / 4))) != 0;
-            const var_types transferType = wide ? TYP_LONG : TYP_INT;
-            address = gtNewLclvNode(segmentTemp, TYP_BYREF);
-            if (offset != 0)
-                address = gtNewOperNode(GT_ADD, TYP_BYREF, address, gtNewIconNode(offset, TYP_I_IMPL));
-
-            GenTree* transfer;
-            if (store)
-            {
-                GenTree* field = gtNewLclFldNode(rowTemp, transferType, fieldOffset);
-                transfer = gtNewStoreIndNode(transferType, address, field, GTF_IND_NONFAULTING);
-            }
-            else
-            {
-                GenTree* field = gtNewIndir(transferType, address, GTF_IND_NONFAULTING);
-                transfer = gtNewStoreLclFldNode(rowTemp, transferType, fieldOffset, field);
-            }
-            impAppendTree(transfer, CHECK_SPILL_ALL, impCurStmtDI);
-            offset += wide ? 8 : 4;
-        }
+        impTransferSoaSegment(rowTemp, segmentTemp, prefix, width, wideFields, store);
         prefix += width;
     }
 
     return store ? nullptr : gtNewLclvNode(rowTemp, TYP_STRUCT);
+}
+
+// Use the same layout-independent arithmetic for every row read or write.
+GenTree* Compiler::impSoaStridedIntrinsic(NamedIntrinsic intrinsic, CORINFO_SIG_INFO* sig)
+{
+    assert(sig->sigInst.methInstCount == 1);
+    CORINFO_CLASS_HANDLE element = sig->sigInst.methInst[0];
+    unsigned flags = info.compCompHnd->getClassAttribs(element);
+    if (IsAot() || (flags & CORINFO_FLG_SOA_PROTOTYPE) == 0)
+        return nullptr;
+
+    bool store = intrinsic == NI_System_Array_WriteSoaStrided;
+    assert(sig->numArgs == (store ? 5u : 4u));
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA stride arguments"));
+
+    unsigned args[5];
+    for (unsigned i = sig->numArgs; i != 0; i--)
+    {
+        GenTree* value = impPopStack().val;
+        args[i - 1] = lvaGrabTemp(true DEBUGARG("SoA stride argument"));
+        if (store && i == 5)
+            lvaSetStruct(args[i - 1], element, false);
+        impStoreToTemp(args[i - 1], value, CHECK_SPILL_ALL);
+    }
+
+    unsigned rowSize;
+    unsigned widths[32];
+    uint32_t wideFields;
+    unsigned count = impGetSoaSegments(element, flags, widths, rowSize, wideFields);
+
+    auto nativeArg = [&](unsigned i) {
+        return gtNewCastNode(TYP_I_IMPL, gtNewLclvNode(args[i], TYP_INT), false, TYP_I_IMPL);
+    };
+    auto scaled = [&](GenTree* base, unsigned factor) -> GenTree* {
+        return gtNewOperNode(GT_MUL, TYP_I_IMPL, base, gtNewIconNode(factor, TYP_I_IMPL));
+    };
+    unsigned row;
+    if (store)
+        row = args[4];
+    else
+    {
+        row = lvaGrabTemp(true DEBUGARG("SoA strided row"));
+        lvaSetStruct(row, element, false);
+    }
+
+    GenTree* rowIndex = gtNewOperNode(GT_AND, TYP_I_IMPL, nativeArg(1), nativeArg(3));
+    GenTree* columnMask = gtNewOperNode(GT_NOT, TYP_I_IMPL, nativeArg(3));
+    unsigned columnIndex = lvaGrabTemp(true DEBUGARG("SoA stride column index"));
+    impStoreToTemp(columnIndex, gtNewOperNode(GT_AND, TYP_I_IMPL, nativeArg(1), columnMask), CHECK_SPILL_ALL);
+
+    unsigned rowAddress = lvaGrabTemp(true DEBUGARG("SoA stride row address"));
+    GenTree* address =
+        gtNewOperNode(GT_ADD, TYP_BYREF, gtNewLclvNode(args[0], TYP_BYREF), scaled(rowIndex, rowSize));
+    impStoreToTemp(rowAddress, address, CHECK_SPILL_ALL);
+
+    unsigned prefix = 0;
+    for (unsigned i = 0; i < count; i++)
+    {
+        const unsigned width = widths[i];
+        GenTree* indexBytes = scaled(gtNewLclvNode(columnIndex, TYP_I_IMPL), width);
+        GenTree* delta = indexBytes;
+        if (prefix != 0)
+            delta = gtNewOperNode(GT_ADD, TYP_I_IMPL, scaled(nativeArg(2), prefix), indexBytes);
+        GenTree* data = gtNewLclvNode(rowAddress, TYP_BYREF);
+        GenTree* segmentAddress = gtNewOperNode(GT_ADD, TYP_BYREF, data, delta);
+        unsigned segment = lvaGrabTemp(true DEBUGARG("SoA strided segment"));
+        impStoreToTemp(segment, segmentAddress, CHECK_SPILL_ALL);
+        impTransferSoaSegment(row, segment, prefix, width, wideFields, store);
+        prefix += width;
+    }
+
+    return store ? gtNewNothingNode() : gtNewLclvNode(row, TYP_STRUCT);
 }
 
 /*****************************************************************************

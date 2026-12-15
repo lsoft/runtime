@@ -28,242 +28,76 @@ namespace System
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern Array GetSoaSpanArray(ref byte anchor);
 
-        internal static void SortSoa<T>(T[] array, int index, int length, Comparison<T> comparison) =>
-            SortSoaCore<T, object>(array, null, index, length, comparison);
+        [Intrinsic]
+        internal static bool CanSortStrided<T>() => false;
 
-        private static void SortSoa<TKey, TValue>(TKey[] keys, TValue[] items, int index, int length, IComparer<TKey>? comparer) =>
-            SortSoaCore(keys, ReferenceEquals(keys, items) ? null : items, index, length,
-                (comparer ?? Comparer<TKey>.Default).Compare);
+        [Intrinsic]
+        private static T ReadSoaStrided<T>(ref byte data, int index, int columnScale, int rowMask) =>
+            throw new PlatformNotSupportedException();
 
-        private static void SortSoaCore<TKey, TValue>(TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
+        [Intrinsic]
+        private static void WriteSoaStrided<T>(ref byte data, int index, int columnScale, int rowMask, T value) =>
+            throw new PlatformNotSupportedException();
+
+        // Describe either layout with the same data reference and two scalar parameters.
+        // The JIT uses this mask to split the logical index into an AoS index and a column index.
+        internal readonly ref struct SoaStridedView<T>
         {
-            if (length < 2)
-                return;
+            private readonly ref byte _data;
+            private readonly int _start;
+            private readonly int _columnScale;
+            private readonly int _rowMask;
+            public int Length { get; }
 
-            // Indexed loads and stores gather and scatter rows through the JIT.
-            try
+            public SoaStridedView(Span<T> span)
             {
-                IntroSortSoa(keys, items, index, length,
-                    2 * (System.Numerics.BitOperations.Log2((uint)length) + 1), comparison);
-            }
-            catch (IndexOutOfRangeException)
-            {
-                ThrowHelper.ThrowArgumentException_BadComparer(comparison);
-            }
-            catch (Exception e)
-            {
-                ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
-            }
-        }
-
-        private static void SwapSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int left, int right)
-        {
-            TKey key = keys[left];
-            keys[left] = keys[right];
-            keys[right] = key;
-            SwapSoaItems(items, left, right);
-        }
-
-        private static void SwapSoaItems<TValue>(TValue[]? items, int left, int right)
-        {
-            if (items != null)
-            {
-                TValue item = items[left];
-                items[left] = items[right];
-                items[right] = item;
-            }
-        }
-
-        private static void HeapSortSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
-        {
-            for (int root = (length >> 1) - 1; root >= 0; root--)
-                DownHeapSoa(keys, items, index, root, length, comparison);
-
-            for (int end = length - 1; end > 0; end--)
-            {
-                SwapSoa(keys, items, index, index + end);
-                DownHeapSoa(keys, items, index, 0, end, comparison);
-            }
-        }
-
-        private static void DownHeapSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int root, int length, Comparison<TKey> comparison)
-        {
-            int parents = length >> 1;
-            if (root >= parents)
-                return;
-
-            int original = root;
-            TKey key = keys[index + root];
-            TValue item = items != null ? items[index + root] : default!;
-            try
-            {
-                do
+                Length = span.Length;
+                _columnScale = 1;
+                _rowMask = -1;
+                _start = 0;
+                _data = ref Unsafe.As<T, byte>(ref span._reference);
+                if (Length != 0 && span._soaArray is T[] array)
                 {
-                    int child = root * 2 + 1;
-                    TKey childKey = keys[index + child];
-                    if (child + 1 < length)
-                    {
-                        TKey rightKey = keys[index + child + 1];
-                        if (comparison(childKey, rightKey) < 0)
-                        {
-                            child++;
-                            childKey = rightKey;
-                        }
-                    }
-
-                    if (comparison(key, childKey) >= 0)
-                        break;
-
-                    keys[index + root] = childKey;
-                    if (items != null)
-                        items[index + root] = items[index + child];
-                    root = child;
+                    _columnScale = array.Length;
+                    _rowMask = 0;
+                    _start = span._soaStart;
+                    _data = ref Unsafe.As<RawArrayData>(array).Data;
                 }
-                while (root < parents);
             }
-            finally
+
+            public T this[int index]
             {
-                if (root != original)
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                get
                 {
-                    keys[index + root] = key;
-                    if (items != null)
-                        items[index + root] = item;
+                    if ((uint)index >= (uint)Length)
+                        ThrowHelper.ThrowIndexOutOfRangeException();
+
+                    if (CanSortStrided<T>())
+                        return ReadSoaStrided<T>(ref _data, _start + index, _columnScale, _rowMask);
+
+                    return Unsafe.Add(ref Unsafe.As<byte, T>(ref _data), index);
+                }
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                set
+                {
+                    if ((uint)index >= (uint)Length)
+                        ThrowHelper.ThrowIndexOutOfRangeException();
+
+                    if (CanSortStrided<T>())
+                        WriteSoaStrided(ref _data, _start + index, _columnScale, _rowMask, value);
+                    else
+                        Unsafe.Add(ref Unsafe.As<byte, T>(ref _data), index) = value;
                 }
             }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void IntroSortSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int length, int depth, Comparison<TKey> comparison)
+        private static Span<T> GetArraySortSpan<T>(T[] array, int index, int length)
         {
-            while (length > IntrosortSizeThreshold)
-            {
-                if (depth == 0)
-                {
-                    HeapSortSoa(keys, items, index, length, comparison);
-                    return;
-                }
-                depth--;
-
-                int pivot = PickPivotAndPartitionSoa(keys, items, index, length, comparison);
-                IntroSortSoa(keys, items, pivot + 1, index + length - pivot - 1, depth, comparison);
-                length = pivot - index;
-            }
-
-            if (length <= 3)
-            {
-                if (length > 1)
-                {
-                    SwapSoaIfGreater(keys, items, index, index + 1, comparison);
-                    if (length == 3)
-                    {
-                        SwapSoaIfGreater(keys, items, index, index + 2, comparison);
-                        SwapSoaIfGreater(keys, items, index + 1, index + 2, comparison);
-                    }
-                }
-                return;
-            }
-
-            InsertionSortSoa(keys, items, index, length, comparison);
-        }
-
-        private static void SwapSoaIfGreater<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int left, int right, Comparison<TKey> comparison)
-        {
-            TKey leftKey = keys[left];
-            TKey rightKey = keys[right];
-            if (comparison(leftKey, rightKey) > 0)
-            {
-                keys[left] = rightKey;
-                keys[right] = leftKey;
-                SwapSoaItems(items, left, right);
-            }
-        }
-
-        private static int PickPivotAndPartitionSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
-        {
-            int last = index + length - 1;
-            int middle = index + ((length - 1) >> 1);
-
-            SwapSoaIfGreater(keys, items, index, middle, comparison);
-            SwapSoaIfGreater(keys, items, index, last, comparison);
-            SwapSoaIfGreater(keys, items, middle, last, comparison);
-
-            TKey pivot = keys[middle];
-            int pivotIndex = last - 1;
-            keys[middle] = keys[pivotIndex];
-            keys[pivotIndex] = pivot;
-            SwapSoaItems(items, middle, pivotIndex);
-            int left = index, right = pivotIndex;
-
-            while (left < right)
-            {
-                TKey leftKey;
-                while (comparison(leftKey = keys[++left], pivot) < 0)
-                {
-                    // An inconsistent comparer could step past this subrange's sentinel.
-                    if (left == pivotIndex)
-                        throw new IndexOutOfRangeException();
-                }
-                TKey rightKey;
-                while (comparison(pivot, rightKey = keys[--right]) < 0)
-                {
-                    if (right == index)
-                        throw new IndexOutOfRangeException();
-                }
-
-                if (left >= right)
-                    break;
-
-                keys[left] = rightKey;
-                keys[right] = leftKey;
-                SwapSoaItems(items, left, right);
-            }
-
-            if (left != pivotIndex)
-            {
-                keys[pivotIndex] = keys[left];
-                keys[left] = pivot;
-                SwapSoaItems(items, left, pivotIndex);
-            }
-            return left;
-        }
-
-        private static void InsertionSortSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
-        {
-            int end = index + length;
-            for (int i = index + 1; i < end; i++)
-            {
-                TKey key = keys[i];
-                TValue item = items != null ? items[i] : default!;
-                int hole = i;
-                try
-                {
-                    while (hole > index)
-                    {
-                        TKey previous = keys[hole - 1];
-                        if (comparison(key, previous) >= 0)
-                            break;
-                        keys[hole] = previous;
-                        if (items != null)
-                            items[hole] = items[hole - 1];
-                        hole--;
-                    }
-                }
-                finally
-                {
-                    if (hole != i)
-                    {
-                        keys[hole] = key;
-                        if (items != null)
-                            items[hole] = item;
-                    }
-                }
-            }
+            if (HasSoaLayout(array))
+                return new Span<T>(array, index, length);
+            // Array.Sort has historically allowed covariant reference arrays.
+            return new Span<T>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), index), length);
         }
 
         [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]

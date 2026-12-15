@@ -3679,6 +3679,9 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             case NI_System_Runtime_CompilerServices_RuntimeHelpers_IsReferenceOrContainsReferences:
 
             // Lightweight intrinsics
+            case NI_System_Array_ReadSoaStrided:
+            case NI_System_Array_WriteSoaStrided:
+            case NI_System_Array_CanSortStrided:
             case NI_System_Array_MayHaveSoaLayout:
             case NI_System_String_get_Chars:
             case NI_System_String_get_Length:
@@ -5289,6 +5292,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 break;
             }
 
+            case NI_System_Array_CanSortStrided:
             case NI_System_Array_MayHaveSoaLayout:
             {
                 assert(sig->sigInst.methInstCount == 1 && sig->numArgs == 0);
@@ -5300,6 +5304,11 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 }
                 break;
             }
+
+            case NI_System_Array_ReadSoaStrided:
+            case NI_System_Array_WriteSoaStrided:
+                retNode = impSoaStridedIntrinsic(ni, sig);
+                break;
 
             case NI_System_Array_Clone:
             case NI_System_Collections_Generic_Comparer_get_Default:
@@ -11847,6 +11856,18 @@ NamedIntrinsic Compiler::lookupNamedIntrinsic(CORINFO_METHOD_HANDLE method)
                         if (strcmp(methodName, "Clone") == 0)
                         {
                             result = NI_System_Array_Clone;
+                        }
+                        else if (strcmp(methodName, "ReadSoaStrided") == 0)
+                        {
+                            result = NI_System_Array_ReadSoaStrided;
+                        }
+                        else if (strcmp(methodName, "WriteSoaStrided") == 0)
+                        {
+                            result = NI_System_Array_WriteSoaStrided;
+                        }
+                        else if (strcmp(methodName, "CanSortStrided") == 0)
+                        {
+                            result = NI_System_Array_CanSortStrided;
                         }
                         else if (strcmp(methodName, "MayHaveSoaLayout") == 0)
                         {

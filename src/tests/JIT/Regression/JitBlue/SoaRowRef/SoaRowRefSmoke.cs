@@ -171,7 +171,11 @@ internal static class SoaRowRefSmoke
         CheckReflectionRowRefs(initial);
         CheckInstanceMemberRefs(initial);
         CheckInPlaceSort(args.Length == 0);
+        CheckSortOverloads();
         CheckCoreLibSpan(args.Length == 0);
+#if SOA_STRIDED_ACCESS
+        CheckMetadataStrides();
+#endif
 #if SOA_MANAGED_CALLI
         CheckManagedFunctionPointers(initial);
 #endif
@@ -2253,7 +2257,13 @@ internal static class SoaRowRefSmoke
                 throw new Exception("Span pair sort separated a row from its payload");
 
         range.Reverse();
-        range.Sort(comparer.Compare);
+        int comparisons = 0;
+        range.Sort((left, right) =>
+        {
+            if (++comparisons == 40)
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            return comparer.Compare(left, right);
+        });
         CheckSortedTickets(sortable, 1, range.Length);
         Ticket sought = range[range.Length / 2];
         if (range.BinarySearch(sought, comparer) < 0 || ((ReadOnlySpan<Ticket>)range).IndexOf(sought, comparer: null) < 0)
@@ -2286,6 +2296,101 @@ internal static class SoaRowRefSmoke
             }
             catch (PlatformNotSupportedException) { }
         }
+    }
+
+#if SOA_STRIDED_ACCESS
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckMetadataStrides()
+    {
+        Ticket[] array = new Ticket[8];
+        for (int i = 0; i < array.Length; i++)
+            array[i] = MakeSortTicket(i);
+
+        Span<Ticket> aos = stackalloc Ticket[8];
+        array.AsSpan().CopyTo(aos);
+        var splitRows = new Array.SoaStridedView<Ticket>(array.AsSpan(2, 4).Slice(1, 2));
+        var ordinaryRows = new Array.SoaStridedView<Ticket>(aos.Slice(3, 2));
+
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        Ticket splitFirst = splitRows[0];
+        Ticket ordinaryLast = ordinaryRows[1];
+        splitRows[1] = splitFirst;
+        ordinaryRows[0] = ordinaryLast;
+
+        for (int i = 0; i < array.Length; i++)
+        {
+            if (!Matches(array[i], MakeSortTicket(i == 4 ? 3 : i)) ||
+                !Matches(aos[i], MakeSortTicket(i == 3 ? 4 : i)))
+                throw new Exception("A metadata-driven strided access changed the wrong row or field");
+        }
+
+        var empty = new Array.SoaStridedView<Ticket>(array.AsSpan(array.Length));
+        try
+        {
+            _ = empty[0];
+            throw new Exception("An empty strided view returned a row");
+        }
+        catch (IndexOutOfRangeException) { }
+    }
+#endif
+
+    private static void CheckSortOverloads()
+    {
+        string[] covariant = ["c", "a", "b"];
+        Array.Sort<object>(covariant);
+        if (covariant[0] != "a" || covariant[1] != "b" || covariant[2] != "c")
+            throw new Exception("Array.Sort failed on a covariant array");
+
+        Array offsetKeys = Array.CreateInstance(typeof(int), [5], [-3]);
+        Array offsetItems = Array.CreateInstance(typeof(string), [5], [-3]);
+        for (int i = -3; i <= 1; i++)
+        {
+            offsetKeys.SetValue(-i, i);
+            offsetItems.SetValue((-i).ToString(), i);
+        }
+        Array.Sort(offsetKeys, offsetItems, -2, 3);
+        for (int i = -3; i <= 1; i++)
+        {
+            int expected = i is -3 or 1 ? -i : i + 2;
+            if ((int)offsetKeys.GetValue(i) != expected || (string)offsetItems.GetValue(i) != expected.ToString())
+                throw new Exception("Array.Sort corrupted a pair with a nonzero lower bound");
+        }
+
+        const int count = 64;
+        Ticket[] keys = new Ticket[count];
+        Ticket[] values = new Ticket[count];
+        for (int i = 0; i < count; i++)
+        {
+            keys[i] = MakeSortTicket(i);
+            values[i] = MakeSortTicket(count - 1 - i);
+        }
+        keys.AsSpan().Sort(values.AsSpan(), static (left, right) => left.Cost.CompareTo(right.Cost));
+        CheckSortedTickets(keys, 0, count);
+        for (int i = 0; i < count; i++)
+        {
+            Ticket expected = MakeSortTicket(count - 1 - (int)keys[i].Id);
+            if (!Matches(values[i], expected))
+                throw new Exception("Span.Sort separated a key from its SoA payload");
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            keys[i] = MakeSortTicket(i);
+            values[i] = MakeSortTicket(count - 1 - i);
+        }
+        Array.Sort((Array)keys, (Array)values, new BoxedTicketComparer());
+        CheckSortedTickets(keys, 0, count);
+        for (int i = 0; i < count; i++)
+        {
+            Ticket expected = MakeSortTicket(count - 1 - (int)keys[i].Id);
+            if (!Matches(values[i], expected))
+                throw new Exception("Array.Sort separated a boxed key from its SoA payload");
+        }
+    }
+
+    private sealed class BoxedTicketComparer : System.Collections.IComparer
+    {
+        public int Compare(object left, object right) => ((Ticket)left).Cost.CompareTo(((Ticket)right).Cost);
     }
 
     private static void CheckInPlaceSort(bool expectSoa)

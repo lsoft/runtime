@@ -4642,12 +4642,8 @@ namespace System
             if (span.Length > 1)
             {
 #if CORECLR
-                if (!typeof(TComparer).IsValueType && span._soaArray is T[] array)
-                {
-                    Array.SortSoa(array, span._soaStart, span.Length, ((IComparer<T>?)comparer ?? Comparer<T>.Default).Compare);
-                    return;
-                }
-#endif
+                ArraySortHelper<T>.SortStrided(span, ((IComparer<T>?)comparer ?? Comparer<T>.Default).Compare);
+#else
                 if (typeof(TComparer).IsValueType)
                 {
                     #pragma warning disable CS8631
@@ -4658,6 +4654,7 @@ namespace System
                 {
                     ArraySortHelper<T>.Default.Sort(span, comparer);
                 }
+#endif
             }
         }
 
@@ -4676,13 +4673,10 @@ namespace System
             if (span.Length > 1)
             {
 #if CORECLR
-                if (span._soaArray is T[] array)
-                {
-                    Array.SortSoa(array, span._soaStart, span.Length, comparison);
-                    return;
-                }
-#endif
+                ArraySortHelper<T>.SortStrided(span, comparison);
+#else
                 ArraySortHelper<T>.Sort(span, comparison);
+#endif
             }
         }
 
@@ -4732,13 +4726,8 @@ namespace System
             if (keys.Length > 1)
             {
 #if CORECLR
-                if (keys.IsSoa && items.IsSoa && Unsafe.AreSame(ref Unsafe.As<TKey, byte>(ref keys._reference),
-                    ref Unsafe.As<TValue, byte>(ref items._reference)) && keys._soaStart == items._soaStart)
-                {
-                    keys.Sort(comparer);
-                    return;
-                }
-#endif
+                UnifiedArraySort<TKey>.SortPairs(keys, items, ((IComparer<TKey>?)comparer ?? Comparer<TKey>.Default).Compare);
+#else
                 if (typeof(TComparer).IsValueType)
                 {
                     #pragma warning disable CS8631
@@ -4749,6 +4738,7 @@ namespace System
                 {
                     ArraySortHelper<TKey, TValue>.Default.Sort(keys, items, comparer);
                 }
+#endif
             }
         }
 
@@ -4775,14 +4765,10 @@ namespace System
             if (keys.Length > 1)
             {
 #if CORECLR
-                if (keys.IsSoa && items.IsSoa && Unsafe.AreSame(ref Unsafe.As<TKey, byte>(ref keys._reference),
-                    ref Unsafe.As<TValue, byte>(ref items._reference)) && keys._soaStart == items._soaStart)
-                {
-                    keys.Sort(comparison);
-                    return;
-                }
-#endif
+                UnifiedArraySort<TKey>.SortPairs(keys, items, comparison);
+#else
                 ArraySortHelper<TKey, TValue>.Default.Sort(keys, items, new ComparisonComparer<TKey>(comparison));
+#endif
             }
         }
 

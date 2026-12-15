@@ -10,6 +10,267 @@ using System.Runtime.InteropServices;
 
 namespace System.Collections.Generic
 {
+#if CORECLR
+    // Use one introsort for span rows and boxed array rows, with or without payloads.
+    internal static class UnifiedArraySort<T>
+    {
+        internal interface IStorage<TRow>
+        {
+            TRow this[int index] { get; set; }
+        }
+
+        internal readonly ref struct SpanStorage : IStorage<T>
+        {
+            private readonly Array.SoaStridedView<T> _rows;
+            public SpanStorage(Span<T> span) => _rows = new(span);
+            public T this[int index] { get => _rows[index]; set => _rows[index] = value; }
+        }
+
+        private readonly ref struct PairedSpanStorage<TValue> :
+            UnifiedArraySort<(T, TValue)>.IStorage<(T, TValue)>
+        {
+            private readonly Array.SoaStridedView<T> _keys;
+            private readonly Array.SoaStridedView<TValue> _values;
+
+            public PairedSpanStorage(Span<T> keys, Span<TValue> values)
+            {
+                _keys = new(keys);
+                _values = new(values);
+            }
+
+            public (T, TValue) this[int index]
+            {
+                get => (_keys[index], _values[index]);
+                set
+                {
+                    _keys[index] = value.Item1;
+                    _values[index] = value.Item2;
+                }
+            }
+        }
+
+        private readonly struct BoxedStorage(Array keys, int start) : UnifiedArraySort<object?>.IStorage<object?>
+        {
+            public object? this[int index] { get => keys.GetValue(start + index); set => keys.SetValue(value, start + index); }
+        }
+
+        private readonly struct PairedBoxedStorage(Array keys, Array values, int start) :
+            UnifiedArraySort<(object?, object?)>.IStorage<(object?, object?)>
+        {
+            public (object?, object?) this[int index]
+            {
+                get => (keys.GetValue(start + index), values.GetValue(start + index));
+                set
+                {
+                    keys.SetValue(value.Item1, start + index);
+                    values.SetValue(value.Item2, start + index);
+                }
+            }
+        }
+
+        internal static void SortPairs<TValue>(Span<T> keys, Span<TValue> values, Comparison<T> comparison)
+        {
+            if (Unsafe.AreSame(ref Unsafe.As<T, byte>(ref keys._reference), ref Unsafe.As<TValue, byte>(ref values._reference)) &&
+                keys._soaStart == values._soaStart)
+            {
+                ArraySortHelper<T>.SortStrided(keys, comparison);
+                return;
+            }
+
+            UnifiedArraySort<(T, TValue)>.Sort(new PairedSpanStorage<TValue>(keys, values), keys.Length,
+                (left, right) => comparison(left.Item1, right.Item1));
+        }
+
+        internal static void SortBoxed(Array keys, Array? values, int index, int length, System.Collections.IComparer comparer)
+        {
+            if (values == null || ReferenceEquals(keys, values))
+            {
+                UnifiedArraySort<object?>.Sort(new BoxedStorage(keys, index), length, comparer.Compare);
+                return;
+            }
+
+            UnifiedArraySort<(object?, object?)>.Sort(new PairedBoxedStorage(keys, values, index), length,
+                (left, right) => comparer.Compare(left.Item1, right.Item1));
+        }
+
+        internal static void Sort<TStorage>(TStorage rows, int length, Comparison<T> comparison)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            if (length < 2)
+                return;
+
+            try
+            {
+                IntroSortStrided(rows, 0, length - 1, 2 * (BitOperations.Log2((uint)length) + 1), comparison);
+            }
+            catch (IndexOutOfRangeException)
+            {
+                ThrowHelper.ThrowArgumentException_BadComparer(comparison);
+            }
+            catch (Exception exception)
+            {
+                ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, exception);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void IntroSortStrided<TStorage>(TStorage keys, int first, int last, int depth, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            while (last > first)
+            {
+                int size = last - first + 1;
+                if (size <= Array.IntrosortSizeThreshold)
+                {
+                    if (size == 2)
+                        SwapIfGreaterStrided(keys, first, last, compare);
+                    else if (size == 3)
+                    {
+                        SwapIfGreaterStrided(keys, first, last - 1, compare);
+                        SwapIfGreaterStrided(keys, first, last, compare);
+                        SwapIfGreaterStrided(keys, last - 1, last, compare);
+                    }
+                    else
+                        InsertionSortStrided(keys, first, last, compare);
+                    return;
+                }
+                if (depth-- == 0)
+                {
+                    HeapSortStrided(keys, first, size, compare);
+                    return;
+                }
+                int pivot = PartitionStrided(keys, first, last, compare);
+                IntroSortStrided(keys, pivot + 1, last, depth, compare);
+                last = pivot - 1;
+            }
+        }
+
+        private static int PartitionStrided<TStorage>(TStorage keys, int first, int last, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            int middle = first + ((last - first) >> 1);
+            SwapIfGreaterStrided(keys, first, middle, compare);
+            SwapIfGreaterStrided(keys, first, last, compare);
+            SwapIfGreaterStrided(keys, middle, last, compare);
+            T pivot = keys[middle];
+            int pivotIndex = last - 1;
+            keys[middle] = keys[pivotIndex];
+            keys[pivotIndex] = pivot;
+            int left = first, right = pivotIndex;
+            while (left < right)
+            {
+                T leftKey;
+                while (compare(leftKey = keys[++left], pivot) < 0)
+                {
+                    // Reject comparers that step past the sentinel of this partition.
+                    if (left == pivotIndex)
+                        throw new IndexOutOfRangeException();
+                }
+                T rightKey;
+                while (compare(pivot, rightKey = keys[--right]) < 0)
+                {
+                    if (right == first)
+                        throw new IndexOutOfRangeException();
+                }
+                if (left >= right)
+                    break;
+                keys[left] = rightKey;
+                keys[right] = leftKey;
+            }
+            if (left != pivotIndex)
+            {
+                keys[pivotIndex] = keys[left];
+                keys[left] = pivot;
+            }
+            return left;
+        }
+
+        private static void SwapIfGreaterStrided<TStorage>(TStorage keys, int i, int j, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            T a = keys[i], b = keys[j];
+            if (compare(a, b) > 0)
+            {
+                keys[i] = b;
+                keys[j] = a;
+            }
+        }
+
+        private static void InsertionSortStrided<TStorage>(TStorage keys, int first, int last, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            for (int i = first + 1; i <= last; i++)
+            {
+                T key = keys[i];
+                int hole = i;
+                try
+                {
+                    while (hole > first)
+                    {
+                        T previous = keys[hole - 1];
+                        if (compare(key, previous) >= 0)
+                            break;
+                        keys[hole] = previous;
+                        hole--;
+                    }
+                }
+                finally
+                {
+                    if (hole != i)
+                        keys[hole] = key;
+                }
+            }
+        }
+
+        private static void HeapSortStrided<TStorage>(TStorage keys, int first, int count, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            for (int root = count / 2 - 1; root >= 0; root--)
+                DownHeapStrided(keys, first, root, count, compare);
+            for (int end = count - 1; end > 0; end--)
+            {
+                T root = keys[first];
+                keys[first] = keys[first + end];
+                keys[first + end] = root;
+                DownHeapStrided(keys, first, 0, end, compare);
+            }
+        }
+
+        private static void DownHeapStrided<TStorage>(TStorage keys, int first, int root, int count, Comparison<T> compare)
+            where TStorage : IStorage<T>, allows ref struct
+        {
+            int original = root;
+            T value = keys[first + root];
+            try
+            {
+                while (root < count / 2)
+                {
+                    int child = 2 * root + 1;
+                    T childValue = keys[first + child];
+                    if (child + 1 < count)
+                    {
+                        T right = keys[first + child + 1];
+                        if (compare(childValue, right) < 0)
+                        {
+                            child++;
+                            childValue = right;
+                        }
+                    }
+                    if (compare(value, childValue) >= 0)
+                        break;
+                    keys[first + root] = childValue;
+                    root = child;
+                }
+            }
+            finally
+            {
+                if (root != original)
+                    keys[first + root] = value;
+            }
+        }
+    }
+#endif
+
     #region ArraySortHelper for single arrays
 
     internal sealed partial class ArraySortHelper<T>
@@ -18,6 +279,9 @@ namespace System.Collections.Generic
 
         public void Sort(Span<T> keys, IComparer<T>? comparer)
         {
+#if CORECLR
+            SortStrided(keys, (comparer ?? Comparer<T>.Default).Compare);
+#else
             // Add a try block here to detect IComparers (or their
             // underlying IComparables, etc) that are bogus.
             try
@@ -33,6 +297,7 @@ namespace System.Collections.Generic
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
+#endif
         }
 
         public int BinarySearch(T[] array, int index, int length, T value, IComparer<T>? comparer)
@@ -53,6 +318,9 @@ namespace System.Collections.Generic
 
         internal static void Sort(Span<T> keys, Comparison<T> comparer)
         {
+#if CORECLR
+            SortStrided(keys, comparer);
+#else
             Debug.Assert(comparer != null, "Check the arguments in the caller!");
 
             // Add a try block here to detect bogus comparisons
@@ -68,7 +336,13 @@ namespace System.Collections.Generic
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
+#endif
         }
+
+#if CORECLR
+        internal static void SortStrided(Span<T> span, Comparison<T> comparison) =>
+            UnifiedArraySort<T>.Sort(new UnifiedArraySort<T>.SpanStorage(span), span.Length, comparison);
+#endif
 
         internal static int InternalBinarySearch(T[] array, int index, int length, T value, IComparer<T> comparer)
         {
@@ -96,6 +370,7 @@ namespace System.Collections.Generic
             return ~lo;
         }
 
+#if !CORECLR
         private static void SwapIfGreater(Span<T> keys, Comparison<T> comparer, int i, int j)
         {
             Debug.Assert(i != j);
@@ -271,6 +546,7 @@ namespace System.Collections.Generic
                 keys[j + 1] = t;
             }
         }
+#endif
     }
 
     internal sealed partial class GenericArraySortHelper<T>
@@ -282,6 +558,9 @@ namespace System.Collections.Generic
 
         public void Sort(Span<T> keys, IComparer<T>? comparer)
         {
+#if CORECLR
+            ArraySortHelper<T>.SortStrided(keys, (comparer ?? Comparer<T>.Default).Compare);
+#else
             try
             {
                 if (comparer == null || comparer == Comparer<T>.Default)
@@ -319,6 +598,7 @@ namespace System.Collections.Generic
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
+#endif
         }
 
         public int BinarySearch(T[] array, int index, int length, T value, IComparer<T>? comparer)
@@ -388,6 +668,7 @@ namespace System.Collections.Generic
             return ~lo;
         }
 
+#if !CORECLR
         /// <summary>Swaps the values in the two references if the first is greater than the second.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SwapIfGreater(ref T i, ref T j)
@@ -608,6 +889,7 @@ namespace System.Collections.Generic
             if (typeof(T) == typeof(Half)) return (Half)(object)left > (Half)(object)right;
             return left.CompareTo(right) > 0 ? true : false;
         }
+#endif
     }
 
     #endregion
@@ -618,6 +900,9 @@ namespace System.Collections.Generic
     {
         public void Sort(Span<TKey> keys, Span<TValue> values, IComparer<TKey>? comparer)
         {
+#if CORECLR
+            UnifiedArraySort<TKey>.SortPairs(keys, values, (comparer ?? Comparer<TKey>.Default).Compare);
+#else
             // Add a try block here to detect IComparers (or their
             // underlying IComparables, etc) that are bogus.
             try
@@ -632,8 +917,10 @@ namespace System.Collections.Generic
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
+#endif
         }
 
+#if !CORECLR
         private static void SwapIfGreaterWithValues(Span<TKey> keys, Span<TValue> values, IComparer<TKey> comparer, int i, int j)
         {
             Debug.Assert(comparer != null);
@@ -828,6 +1115,7 @@ namespace System.Collections.Generic
                 values[j + 1] = tValue;
             }
         }
+#endif
     }
 
     internal sealed partial class GenericArraySortHelper<TKey, TValue>
@@ -835,6 +1123,9 @@ namespace System.Collections.Generic
     {
         public void Sort(Span<TKey> keys, Span<TValue> values, IComparer<TKey>? comparer)
         {
+#if CORECLR
+            UnifiedArraySort<TKey>.SortPairs(keys, values, (comparer ?? Comparer<TKey>.Default).Compare);
+#else
             // Add a try block here to detect IComparers (or their
             // underlying IComparables, etc) that are bogus.
             try
@@ -875,8 +1166,10 @@ namespace System.Collections.Generic
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
+#endif
         }
 
+#if !CORECLR
         private static void SwapIfGreaterWithValues(Span<TKey> keys, Span<TValue> values, int i, int j)
         {
             Debug.Assert(i != j);
@@ -1105,10 +1398,12 @@ namespace System.Collections.Generic
             if (typeof(TKey) == typeof(Half)) return (Half)(object)left > (Half)(object)right;
             return left.CompareTo(right) > 0 ? true : false;
         }
+#endif
     }
 
     #endregion
 
+#if !CORECLR
     /// <summary>Helper methods for use in array/span sorting routines.</summary>
     internal static class SortUtils
     {
@@ -1567,7 +1862,9 @@ namespace System.Collections.Generic
         }
     }
 
+
     #endregion
 
     #endregion
+#endif
 }
