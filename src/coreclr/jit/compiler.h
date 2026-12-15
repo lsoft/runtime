@@ -5885,6 +5885,7 @@ private:
                                      GenTree* ordinaryReceiver, GenTree* ordinaryValue,
                                      GenTreeCall* ordinaryEntry = nullptr);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
+    bool impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end);
     void impAccessSoaRefField(const CORINFO_FIELD_INFO& field, GenTree* object, const StackEntry* value);
     bool impConsumeSharedSoaRefCall(const BYTE* call, const BYTE* end);
     struct SoaArgumentSlot

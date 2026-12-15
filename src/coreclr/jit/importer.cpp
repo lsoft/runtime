@@ -7143,6 +7143,66 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     return true;
 }
 
+bool Compiler::impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end)
+{
+    if (end - call < 1 + sizeof(mdToken) || *call != CEE_CALL)
+        return false;
+
+    CORINFO_RESOLVED_TOKEN token;
+    impResolveToken(call + 1, &token, CORINFO_TOKENKIND_Method);
+    if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_INTRINSIC) == 0)
+        return false;
+    const NamedIntrinsic intrinsic = lookupNamedIntrinsic(token.hMethod);
+    if (intrinsic != NI_SRCS_UNSAFE_AreSame && intrinsic != NI_SRCS_UNSAFE_IsNullRef)
+        return false;
+
+    const bool isNull = intrinsic == NI_SRCS_UNSAFE_IsNullRef;
+    if (impStackHeight() < (isNull ? 1u : 2u))
+        return false;
+    const SoaRefOperand* right = impStackTop().seTypeInfo.GetSoaRefOperand();
+    const SoaRefOperand* left = isNull ? nullptr : impStackTop(1).seTypeInfo.GetSoaRefOperand();
+    if (right == nullptr && left == nullptr)
+        return false;
+
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Compare SoA ref identities"));
+    GenTree* rightValue = impPopStack().val;
+    GenTree* leftValue = isNull ? gtNewZeroConNode(TYP_BYREF) : impPopStack().val;
+    auto part = [&](const SoaRefOperand* row, unsigned SoaRefOperand::* slot, var_types type) {
+        const unsigned local = row != nullptr ? row->*slot : BAD_VAR_NUM;
+        return local == BAD_VAR_NUM ? gtNewZeroConNode(type) : gtNewLclvNode(local, type);
+    };
+    auto raw = [&](const SoaRefOperand* row, GenTree* value) {
+        return row == nullptr ? value : part(row, &SoaRefOperand::raw, TYP_BYREF);
+    };
+    auto equal = [&](GenTree* first, GenTree* second) {
+        return gtNewOperNode(GT_EQ, TYP_INT, first, second);
+    };
+
+    GenTree* rightArray = part(right, &SoaRefOperand::array, TYP_REF);
+    GenTree* sameRaw = equal(raw(left, leftValue), raw(right, rightValue));
+    GenTree* isRaw = equal(gtCloneExpr(rightArray), gtNewNull());
+    GenTree* identity;
+    if (left != nullptr && right != nullptr)
+    {
+        GenTree* leftArray = part(left, &SoaRefOperand::array, TYP_REF);
+        GenTree* sameArray = equal(leftArray, rightArray);
+        GenTree* sameIndex = equal(part(left, &SoaRefOperand::index, TYP_I_IMPL),
+                                   part(right, &SoaRefOperand::index, TYP_I_IMPL));
+        GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtCloneExpr(rightArray), gtNewNull());
+        GenTree* bothRaw = gtNewOperNode(GT_AND, TYP_INT, isRaw, sameRaw);
+        GenTree* bothLogical = gtNewOperNode(GT_AND, TYP_INT, isLogical, sameIndex);
+        GenTree* samePosition = gtNewOperNode(GT_OR, TYP_INT, bothRaw, bothLogical);
+        identity = gtNewOperNode(GT_AND, TYP_INT, sameArray, samePosition);
+    }
+    else
+    {
+        GenTree* arrayIsNull = left == nullptr ? isRaw : equal(part(left, &SoaRefOperand::array, TYP_REF), gtNewNull());
+        identity = gtNewOperNode(GT_AND, TYP_INT, arrayIsNull, sameRaw);
+    }
+    impPushOnStack(identity, typeInfo(TYP_INT));
+    return true;
+}
+
 bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
 {
     if (impConsumeSoaArgumentList(callCode, end) || impConsumeSharedSoaRefCall(callCode, end))
@@ -7151,6 +7211,9 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     if ((depth == 0 || impStackTop(0).seTypeInfo.GetSoaRefOperand() == nullptr) &&
         (depth < 2 || impStackTop(1).seTypeInfo.GetSoaRefOperand() == nullptr))
         return false;
+
+    if (impConsumeSoaRefIdentity(callCode, end))
+        return true;
 
     CORINFO_CLASS_HANDLE element;
     CORINFO_CALL_INFO bridge;

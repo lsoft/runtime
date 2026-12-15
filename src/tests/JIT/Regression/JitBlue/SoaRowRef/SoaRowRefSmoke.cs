@@ -806,6 +806,7 @@ internal static class SoaRowRefSmoke
         if (reboundRows[0].Cost != initial.Cost || reboundRows[1].Cost != initial.Cost + 1 ||
             reboundHolder.Value.Cost != initial.Cost + 2)
             throw new Exception("Reassigning a ref parameter changed the original alias");
+        CheckRefIdentity(reboundRows, reboundHolder);
         return rows[1].Cost == 117 && getterHolder.Value.Cost == initial.Cost + 9 ? 0 : 10;
     }
 
@@ -2044,6 +2045,39 @@ internal static class SoaRowRefSmoke
         if (useArray)
             return ref rows[1];
         return ref holder.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckRefIdentity(Ticket[] rows, TicketHolder holder)
+    {
+        Ticket[] otherRows = [rows[0]];
+        for (int mask = 0; mask < 4; mask++)
+            CheckRefIdentityPair(rows, otherRows, holder, mask);
+        ref Ticket nullable = ref rows[0];
+        if (Unsafe.IsNullRef(ref nullable))
+            throw new Exception("A captured row ref cannot be null");
+        nullable = ref Unsafe.NullRef<Ticket>();
+        if (!Unsafe.IsNullRef(ref nullable) || !Unsafe.AreSame(ref nullable, ref Unsafe.NullRef<Ticket>()))
+            throw new Exception("An ordinary null byref lost its identity");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckRefIdentityPair(Ticket[] rows, Ticket[] otherRows, TicketHolder holder, int mask)
+    {
+        bool leftInArray = (mask & 1) != 0;
+        bool rightInArray = (mask & 2) != 0;
+        ref Ticket left = ref holder.Value;
+        if (leftInArray)
+            left = ref rows[0];
+        ref Ticket right = ref holder.Value;
+        if (rightInArray)
+            right = ref rows[0];
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (Unsafe.AreSame(ref left, ref right) != (leftInArray == rightInArray) ||
+            Unsafe.AreSame(ref left, ref rows[1]) ||
+            Unsafe.AreSame(ref left, ref otherRows[0]) ||
+            Unsafe.IsNullRef(ref right))
+            throw new Exception("Incorrect identity for a managed row ref");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

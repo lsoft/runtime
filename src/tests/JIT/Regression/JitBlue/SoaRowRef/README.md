@@ -46,6 +46,8 @@ A managed reference to an element of a split array can carry the array and logic
 
 The automatic entry demonstrates unannotated C# noinline calls and ref returns that preserve the live alias after a compacting collection. An ordinary reference to the same element type exercises the original entry. Broader coverage must still keep any array reference and ordinary managed pointer visible to the GC, including across safepoints and exception edges. Shared generic code, virtual and interface calls, delegates, indirect managed calls, and precompiled callers must use matching conventions or a checked transition.
 
+Unsafe.AreSame compares array identity and row index for split rows and actual byref identity for ordinary references. Unsafe.IsNullRef checks only the ordinary representation for null. Tests exercise different arrays and indices, movable ordinary fields and null refs.
+
 A raw pointer to a complete row promises a contiguous `T` at one address. Split storage cannot satisfy that promise in place. Managed reference compatibility therefore has a different boundary from `fixed`, `Unsafe.AsPointer`, and native consumers of a complete row. A view such as `Span<T>` would need its own representation and implementation work if it were to expose the logical rows of an SoA array.
 
 Compile `SoaRowRefSmoke.cs` as a standalone executable with the SDK C# compiler and a reference to the experimental build's `System.Private.CoreLib.dll`. Run it with that build's `corerun.exe` with `DOTNET_TieredCompilation` set to 0 and 1. Repeat with `/optimize-` for the local path and `/optimize+ /define:SOA_REF_ACCESSORS` for the local and accessor paths. With experimental SoA disabled, pass `expect-aos` to verify the ordinary array behavior.
