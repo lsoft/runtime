@@ -580,7 +580,24 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // A delegate's binding is not a property of its MethodTable. The managed
     // helper bypasses the type-based cache for the delegate sentinel.
-    if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD || lookupKind == CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
+    if (lookupKind == CORINFO_SOA_REF_OPEN_VIRTUAL_DECLARATION)
+    {
+        if (!objRef->GetMethodTable()->IsDelegate())
+            COMPlusThrow(kPlatformNotSupportedException);
+        DELEGATEREF delegate = (DELEGATEREF)objRef;
+        if (!COMDelegate::HasSingleTarget(delegate) || delegate->GetTarget() != objRef ||
+            delegate->GetMethodPtrAux() == (PCODE)NULL || delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
+            COMPlusThrow(kPlatformNotSupportedException);
+        MethodDesc* declaration = COMDelegate::GetMethodDescForOpenVirtualDelegate(delegate);
+        if (declaration == nullptr || !declaration->IsVtableMethod())
+            COMPlusThrow(kPlatformNotSupportedException);
+        GCX_PREEMP();
+        MethodDesc* bridge = GetOrCreateSoaRefBridge(declaration, true);
+        if (bridge == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
+        addr = reinterpret_cast<PCODE>(bridge);
+    }
+    else if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD || lookupKind == CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
     {
         if (pStaticMD == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
@@ -687,7 +704,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         }
         else
         {
-            if (delegate->GetHelperObject() != nullptr || delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
+            if (delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
                 COMPlusThrow(kPlatformNotSupportedException);
             const bool open = delegate->GetMethodPtrAux() != (PCODE)NULL;
             const bool hasTarget = delegate->GetTarget() != nullptr;
@@ -697,6 +714,9 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             const bool isStatic = target->IsStatic() != 0;
             const bool boundStatic = !open && isStatic;
             const bool openInstance = open && !isStatic;
+            const bool openVirtual = openInstance && target->IsVtableMethod() && !target->IsFinal();
+            if (delegate->GetHelperObject() != nullptr && !openVirtual)
+                COMPlusThrow(kPlatformNotSupportedException);
             if ((!open && !isStatic && !hasTarget) ||
                 (isStatic ? !target->GetMethodTable()->GetClass()->IsBeforeFieldInit() : target->GetMethodTable()->IsValueType()))
                 COMPlusThrow(kPlatformNotSupportedException);
@@ -731,11 +751,37 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
                 (individualDelegate ? delegatePairLookup : MetaSig(declaredBridge).NumFixedArgs() >= 6);
             const bool mixedResult = delegatePair && declaration.GetRetTypeHandleThrowing().IsByRef();
             GCX_PREEMP();
-            // A general closed static target already has its bound object as the first
-            // physical argument. A short target places it in the delegate receiver slot.
-            const bool shortBoundStatic = boundStatic && declaration.NumFixedArgs() == 1;
-            const bool extraReceiver = (isStatic && !boundStatic) || openInstance || shortBoundStatic;
-            target = GetOrCreateSoaRefBridge(target, false, mixedResult, delegatePair, extraReceiver, shortBoundStatic);
+            if (openVirtual)
+            {
+                MetaSig openSig(target);
+                openSig.NextArg();
+                TypeHandle row = openSig.GetLastTypeHandleThrowing();
+                TypeHandle result = openSig.GetRetTypeHandleThrowing();
+                if (!row.IsByRef() || (result.IsByRef() && result != row))
+                    COMPlusThrow(kPlatformNotSupportedException);
+                TypeHandle element = row.GetTypeParam();
+                if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
+                    COMPlusThrow(kPlatformNotSupportedException);
+                const bool returnsVoid = openSig.IsReturnTypeVoid();
+                const bool returnsRef = result.IsByRef();
+                LPCUTF8 name = returnsVoid ? "InvokeSoaOpenVirtualVoid" :
+                               returnsRef ? "InvokeSoaOpenVirtual" : "InvokeSoaOpenVirtualValue";
+                MethodTable* helpers = CoreLibBinder::GetClass(CLASS__VIRTUALDISPATCHHELPERS);
+                MethodDesc* thunk = MemberLoader::FindMethodByName(helpers, name);
+                if (thunk == nullptr)
+                    COMPlusThrow(kPlatformNotSupportedException);
+                TypeHandle args[] = {element, result};
+                target = MethodDesc::FindOrCreateAssociatedMethodDesc(
+                    thunk, helpers, FALSE, Instantiation(args, returnsVoid || returnsRef ? 1 : 2), FALSE);
+            }
+            else
+            {
+                // A general closed static target already has its bound object as the first
+                // physical argument. A short target places it in the delegate receiver slot.
+                const bool shortBoundStatic = boundStatic && declaration.NumFixedArgs() == 1;
+                const bool extraReceiver = (isStatic && !boundStatic) || openInstance || shortBoundStatic;
+                target = GetOrCreateSoaRefBridge(target, false, mixedResult, delegatePair, extraReceiver, shortBoundStatic);
+            }
             if (target == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);
             target->PrepareForUseAsACallTargetOfANativeImage();

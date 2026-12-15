@@ -200,6 +200,36 @@ internal static unsafe partial class VirtualDispatchHelpers
         return result;
     }
 
+    // This lookup returns the specialized declaration descriptor. The existing
+    // virtual lookup then uses the explicit receiver to select the override.
+    private const int SoaOpenVirtualDeclaration = 5;
+
+    private static nint ResolveSoaOpenVirtualTarget(object callback, object receiver)
+    {
+        if (receiver is null)
+            throw new NullReferenceException();
+        nint declaration = ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref callback), SoaOpenVirtualDeclaration, 0);
+        return VirtualFunctionPointer(receiver, 0, declaration);
+    }
+
+    private static T[] InvokeSoaOpenVirtual<T>(object callback, T[] array, nint index, object receiver, out nint resultIndex)
+    {
+        var call = (delegate* managed<object, T[], nint, out nint, T[]>)ResolveSoaOpenVirtualTarget(callback, receiver);
+        return call(receiver, array, index, out resultIndex);
+    }
+
+    private static void InvokeSoaOpenVirtualVoid<T>(object callback, T[] array, nint index, object receiver)
+    {
+        var call = (delegate* managed<object, T[], nint, void>)ResolveSoaOpenVirtualTarget(callback, receiver);
+        call(receiver, array, index);
+    }
+
+    private static TResult InvokeSoaOpenVirtualValue<T, TResult>(object callback, T[] array, nint index, object receiver)
+    {
+        var call = (delegate* managed<object, T[], nint, TResult>)ResolveSoaOpenVirtualTarget(callback, receiver);
+        return call(receiver, array, index);
+    }
+
     [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
     [LibraryImport(RuntimeHelpers.QCall)]
     private static unsafe partial IntPtr ResolveVirtualFunctionPointer(ObjectHandleOnStack obj, IntPtr classHandle, IntPtr methodHandle);

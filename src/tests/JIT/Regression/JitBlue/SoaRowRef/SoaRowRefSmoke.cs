@@ -80,6 +80,8 @@ internal abstract class PolymorphicRowRef : IVirtualRowRef
 {
     public int Calls;
     public abstract ref Ticket Update(ref Ticket row);
+    public virtual void Touch(ref Ticket row) => Update(ref row);
+    public virtual Ticket Snapshot(ref Ticket row) => Update(ref row);
 }
 
 internal sealed class AddingRowRef : PolymorphicRowRef
@@ -336,6 +338,7 @@ internal static class SoaRowRefSmoke
             CallOpenInstance(openInstance, closedB, closedRows) != initial.Cost + 46 ||
             closedA.Calls != 4 || closedB.Calls != 3)
             return 87;
+        CheckOpenVirtualDelegates(initial);
         Ticket[] ordinaryDelegateResults = [initial];
         VoidMutation increment = IncrementThroughDelegate;
         VoidMutation twice = DoubleThroughDelegate;
@@ -1347,6 +1350,10 @@ internal static class SoaRowRefSmoke
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
     private delegate ref Ticket OpenMutation(FinalRowRefReceiver receiver, ref Ticket row);
     private delegate ref Ticket OpenStateMutation(object state, ref Ticket row);
+    private delegate ref Ticket OpenVirtualMutation(PolymorphicRowRef receiver, ref Ticket row);
+    private delegate ref Ticket OpenInterfaceMutation(IVirtualRowRef receiver, ref Ticket row);
+    private delegate void OpenVirtualVoid(PolymorphicRowRef receiver, ref Ticket row);
+    private delegate Ticket OpenVirtualValue(PolymorphicRowRef receiver, ref Ticket row);
     private delegate void VoidMutation(ref Ticket row);
     private delegate Ticket SnapshotMutation(ref Ticket row);
     private delegate ref Ticket PairMutation(ref Ticket left, ref SmallTicket right);
@@ -1562,6 +1569,65 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallOpenState(OpenStateMutation callback, object state, Ticket[] rows) =>
         callback(state, ref rows[0]).Cost;
+
+    private static void CheckOpenVirtualDelegates(Ticket initial)
+    {
+        var adding = new AddingRowRef();
+        var subtracting = new SubtractingRowRef();
+        var classMethod = typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.Update))!;
+        var interfaceMethod = typeof(IVirtualRowRef).GetMethod(nameof(IVirtualRowRef.Update))!;
+        var openClass = (OpenVirtualMutation)classMethod.CreateDelegate(typeof(OpenVirtualMutation));
+        var openInterface = (OpenInterfaceMutation)interfaceMethod.CreateDelegate(typeof(OpenInterfaceMutation));
+        Ticket[] rows = [initial];
+        if (CallOpenVirtual(openClass, adding, rows) != initial.Cost + 6 ||
+            CallOpenVirtual(openClass, subtracting, rows) != initial.Cost + 4 ||
+            CallOpenInterface(openInterface, subtracting, rows) != initial.Cost + 2 ||
+            CallOpenInterface(openInterface, adding, rows) != initial.Cost + 8 ||
+            adding.Calls != 2 || subtracting.Calls != 2)
+            throw new Exception("Open delegate resolved the wrong override or returned a detached ref");
+        try
+        {
+            CallOpenVirtual(openClass, null, rows);
+            throw new Exception("Open virtual delegate accepted a null receiver");
+        }
+        catch (NullReferenceException)
+        {
+            if (rows[0].Cost != initial.Cost + 8)
+                throw new Exception("Open virtual delegate mutated the row before its null check");
+        }
+        var openVoid = (OpenVirtualVoid)typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.Touch))!
+            .CreateDelegate(typeof(OpenVirtualVoid));
+        var openValue = (OpenVirtualValue)typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.Snapshot))!
+            .CreateDelegate(typeof(OpenVirtualValue));
+        CallOpenVirtualVoid(openVoid, adding, rows);
+        if (CallOpenVirtualValue(openValue, subtracting, rows).Cost != initial.Cost + 10 ||
+            rows[0].Cost != initial.Cost + 10)
+            throw new Exception("Open virtual delegate lost its void or struct-returning invocation");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallOpenVirtual(OpenVirtualMutation callback, PolymorphicRowRef receiver, Ticket[] rows)
+    {
+        ref Ticket row = ref callback(receiver, ref rows[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ++row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallOpenInterface(OpenInterfaceMutation callback, IVirtualRowRef receiver, Ticket[] rows)
+    {
+        ref Ticket row = ref callback(receiver, ref rows[0]);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return ++row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallOpenVirtualVoid(OpenVirtualVoid callback, PolymorphicRowRef receiver, Ticket[] rows) =>
+        callback(receiver, ref rows[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket CallOpenVirtualValue(OpenVirtualValue callback, PolymorphicRowRef receiver, Ticket[] rows) =>
+        callback(receiver, ref rows[0]);
 
     private static void IncrementThroughDelegate(ref Ticket row) => row.Cost++;
 
