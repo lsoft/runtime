@@ -3,7 +3,9 @@
 
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 
 namespace System.Collections.Generic
 {
@@ -23,7 +25,7 @@ namespace System.Collections.Generic
         /// <summary>
         /// Represents an implicit heap-ordered complete d-ary tree, stored as an array.
         /// </summary>
-        private (TElement Element, TPriority Priority)[] _nodes;
+        private NodeStorage _nodes;
 
         /// <summary>
         /// Custom comparer used to order the heap.
@@ -63,8 +65,8 @@ namespace System.Collections.Generic
         /// </summary>
         public PriorityQueue()
         {
-            _nodes = Array.Empty<(TElement, TPriority)>();
             _comparer = InitializeComparer(null);
+            _nodes = new NodeStorage(0, UsePriorityColumn(_comparer));
         }
 
         /// <summary>
@@ -90,8 +92,8 @@ namespace System.Collections.Generic
         /// </param>
         public PriorityQueue(IComparer<TPriority>? comparer)
         {
-            _nodes = Array.Empty<(TElement, TPriority)>();
             _comparer = InitializeComparer(comparer);
+            _nodes = new NodeStorage(0, UsePriorityColumn(_comparer));
         }
 
         /// <summary>
@@ -110,8 +112,8 @@ namespace System.Collections.Generic
         {
             ArgumentOutOfRangeException.ThrowIfNegative(initialCapacity);
 
-            _nodes = new (TElement, TPriority)[initialCapacity];
             _comparer = InitializeComparer(comparer);
+            _nodes = new NodeStorage(initialCapacity, UsePriorityColumn(_comparer));
         }
 
         /// <summary>
@@ -152,8 +154,9 @@ namespace System.Collections.Generic
         {
             ArgumentNullException.ThrowIfNull(items);
 
-            _nodes = EnumerableHelpers.ToArray(items, out _size);
+            (TElement, TPriority)[] nodes = EnumerableHelpers.ToArray(items, out _size);
             _comparer = InitializeComparer(comparer);
+            _nodes = new NodeStorage(nodes, _size, UsePriorityColumn(_comparer));
 
             if (_size > 1)
             {
@@ -411,13 +414,13 @@ namespace System.Collections.Generic
 
                 if (collection is not null)
                 {
-                    collection.CopyTo(_nodes, 0);
+                    _nodes.CopyFrom(collection, count);
                     _size = count;
                 }
                 else
                 {
                     int i = 0;
-                    (TElement, TPriority)[] nodes = _nodes;
+                    NodeStorage nodes = _nodes;
                     foreach ((TElement element, TPriority priority) in items)
                     {
                         if (nodes.Length == i)
@@ -473,7 +476,7 @@ namespace System.Collections.Generic
                 // If the queue is empty just append the elements since they all have the same priority.
 
                 int i = 0;
-                (TElement, TPriority)[] nodes = _nodes;
+                NodeStorage nodes = _nodes;
                 foreach (TElement element in elements)
                 {
                     if (nodes.Length == i)
@@ -525,7 +528,7 @@ namespace System.Collections.Generic
                 return false;
             }
 
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            NodeStorage nodes = _nodes;
             (removedElement, priority) = nodes[index];
             int newSize = --_size;
 
@@ -572,7 +575,7 @@ namespace System.Collections.Generic
             if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
             {
                 // Clear the elements so that the gc can reclaim the references
-                Array.Clear(_nodes, 0, _size);
+                _nodes.Clear(_size);
             }
             _size = 0;
             _version++;
@@ -612,7 +615,7 @@ namespace System.Collections.Generic
             int threshold = (int)(_nodes.Length * 0.9);
             if (_size < threshold)
             {
-                Array.Resize(ref _nodes, _size);
+                _nodes.Resize(_size);
             }
         }
 
@@ -639,7 +642,7 @@ namespace System.Collections.Generic
             // Capacities exceeding Array.MaxLength will be surfaced as OutOfMemoryException by Array.Resize.
             if (newcapacity < minCapacity) newcapacity = minCapacity;
 
-            Array.Resize(ref _nodes, newcapacity);
+            _nodes.Resize(newcapacity);
         }
 
         /// <summary>
@@ -689,7 +692,7 @@ namespace System.Collections.Generic
             // only for higher nodes, starting from the first node that has children.
             // It is the parent of the very last element in the array.
 
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            NodeStorage nodes = _nodes;
             int lastParentWithChildren = GetParentIndex(_size - 1);
 
             if (_comparer == null)
@@ -719,7 +722,26 @@ namespace System.Collections.Generic
             Debug.Assert(_comparer is null);
             Debug.Assert(0 <= nodeIndex && nodeIndex < _size);
 
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            if (_nodes.Priorities is TPriority[] priorities)
+            {
+                TElement[] elements = _nodes.Elements!;
+                while (nodeIndex > 0)
+                {
+                    int parentIndex = GetParentIndex(nodeIndex);
+                    TPriority parentPriority = priorities[parentIndex];
+                    if (Comparer<TPriority>.Default.Compare(node.Priority, parentPriority) >= 0)
+                        break;
+                    elements[nodeIndex] = elements[parentIndex];
+                    priorities[nodeIndex] = parentPriority;
+                    nodeIndex = parentIndex;
+                }
+
+                elements[nodeIndex] = node.Element;
+                priorities[nodeIndex] = node.Priority;
+                return;
+            }
+
+            (TElement Element, TPriority Priority)[] nodes = _nodes.Rows!;
 
             while (nodeIndex > 0)
             {
@@ -752,7 +774,7 @@ namespace System.Collections.Generic
             Debug.Assert(0 <= nodeIndex && nodeIndex < _size);
 
             IComparer<TPriority> comparer = _comparer;
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            (TElement Element, TPriority Priority)[] nodes = _nodes.Rows!;
 
             while (nodeIndex > 0)
             {
@@ -785,7 +807,13 @@ namespace System.Collections.Generic
             Debug.Assert(_comparer is null);
             Debug.Assert(0 <= nodeIndex && nodeIndex < _size);
 
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            if (_nodes.Priorities is TPriority[] priorities)
+            {
+                MoveDownPriorityColumn(node, nodeIndex, _nodes.Elements!, priorities);
+                return;
+            }
+
+            (TElement Element, TPriority Priority)[] nodes = _nodes.Rows!;
             int size = _size;
 
             int i;
@@ -821,6 +849,56 @@ namespace System.Collections.Generic
             nodes[nodeIndex] = node;
         }
 
+        private void MoveDownPriorityColumn((TElement Element, TPriority Priority) node, int nodeIndex,
+                                            TElement[] elements, TPriority[] priorities)
+        {
+            int size = _size;
+            int first;
+            while ((uint)(first = GetFirstChildIndex(nodeIndex)) < (uint)size)
+            {
+                int child = first;
+                if (size - first >= Arity)
+                {
+                    ref TPriority start = ref priorities[first];
+                    if (typeof(TPriority) == typeof(int))
+                    {
+                        Vector128<int> values = Vector128.LoadUnsafe(ref Unsafe.As<TPriority, int>(ref start));
+                        Vector128<int> pairs = Vector128.Min(values, Vector128.Shuffle(values, Vector128.Create(2, 3, 0, 1)));
+                        Vector128<int> minimum = Vector128.Min(pairs, Vector128.Shuffle(pairs, Vector128.Create(1, 0, 3, 2)));
+                        // Use the lowest matching lane to preserve the scalar tie order.
+                        child += BitOperations.TrailingZeroCount(Vector128.Equals(values, minimum).ExtractMostSignificantBits());
+                    }
+                    else
+                    {
+                        Debug.Assert(typeof(TPriority) == typeof(long));
+                        Vector256<long> values = Vector256.LoadUnsafe(ref Unsafe.As<TPriority, long>(ref start));
+                        Vector256<long> pairs = Vector256.Min(values, Vector256.Shuffle(values, Vector256.Create(2L, 3L, 0L, 1L)));
+                        Vector256<long> minimum = Vector256.Min(pairs, Vector256.Shuffle(pairs, Vector256.Create(1L, 0L, 3L, 2L)));
+                        child += BitOperations.TrailingZeroCount(Vector256.Equals(values, minimum).ExtractMostSignificantBits());
+                    }
+                }
+                else
+                {
+                    for (int i = first + 1; i < size; i++)
+                    {
+                        if (Comparer<TPriority>.Default.Compare(priorities[i], priorities[child]) < 0)
+                            child = i;
+                    }
+                }
+
+                TPriority minimumPriority = priorities[child];
+                if (Comparer<TPriority>.Default.Compare(node.Priority, minimumPriority) <= 0)
+                    break;
+
+                elements[nodeIndex] = elements[child];
+                priorities[nodeIndex] = minimumPriority;
+                nodeIndex = child;
+            }
+
+            elements[nodeIndex] = node.Element;
+            priorities[nodeIndex] = node.Priority;
+        }
+
         /// <summary>
         /// Moves a node down in the tree to restore heap order.
         /// </summary>
@@ -834,7 +912,7 @@ namespace System.Collections.Generic
             Debug.Assert(0 <= nodeIndex && nodeIndex < _size);
 
             IComparer<TPriority> comparer = _comparer;
-            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            (TElement Element, TPriority Priority)[] nodes = _nodes.Rows!;
             int size = _size;
 
             int i;
@@ -875,16 +953,21 @@ namespace System.Collections.Generic
         private int FindIndex(TElement element, IEqualityComparer<TElement>? equalityComparer)
         {
             equalityComparer ??= EqualityComparer<TElement>.Default;
-            ReadOnlySpan<(TElement Element, TPriority Priority)> nodes = _nodes.AsSpan(0, _size);
+            NodeStorage nodes = _nodes;
+            if (nodes.Elements is TElement[] elements && equalityComparer == EqualityComparer<TElement>.Default &&
+                (typeof(TElement) == typeof(int) || typeof(TElement) == typeof(long)))
+            {
+                return Array.IndexOf(elements, element, 0, _size);
+            }
 
             // Currently the JIT doesn't optimize direct EqualityComparer<T>.Default.Equals
             // calls for reference types, so we want to cache the comparer instance instead.
             // TODO https://github.com/dotnet/runtime/issues/10050: Update if this changes in the future.
             if (typeof(TElement).IsValueType && equalityComparer == EqualityComparer<TElement>.Default)
             {
-                for (int i = 0; i < nodes.Length; i++)
+                for (int i = 0; i < _size; i++)
                 {
-                    if (EqualityComparer<TElement>.Default.Equals(element, nodes[i].Element))
+                    if (EqualityComparer<TElement>.Default.Equals(element, nodes.ElementAt(i)))
                     {
                         return i;
                     }
@@ -892,9 +975,9 @@ namespace System.Collections.Generic
             }
             else
             {
-                for (int i = 0; i < nodes.Length; i++)
+                for (int i = 0; i < _size; i++)
                 {
-                    if (equalityComparer.Equals(element, nodes[i].Element))
+                    if (equalityComparer.Equals(element, nodes.ElementAt(i)))
                     {
                         return i;
                     }
@@ -926,6 +1009,126 @@ namespace System.Collections.Generic
                 // calls for reference types, so we want to cache the comparer instance instead.
                 // TODO https://github.com/dotnet/runtime/issues/10050: Update if this changes in the future.
                 return comparer ?? Comparer<TPriority>.Default;
+            }
+        }
+
+        private static bool UsePriorityColumn(IComparer<TPriority>? comparer) =>
+            comparer is null &&
+            ((typeof(TPriority) == typeof(int) && Vector128.IsHardwareAccelerated) ||
+             (typeof(TPriority) == typeof(long) && Vector256.IsHardwareAccelerated)) &&
+            PriorityColumnSwitch.Enabled;
+
+        private static class PriorityColumnSwitch
+        {
+            internal static readonly bool Enabled =
+                AppContext.TryGetSwitch("System.Collections.ExperimentalPriorityQueueColumns", out bool enabled) && enabled;
+        }
+
+        private struct NodeStorage
+        {
+            private (TElement Element, TPriority Priority)[]? _rows;
+            public TElement[]? Elements { get; private set; }
+            public TPriority[]? Priorities { get; private set; }
+
+            public NodeStorage(int capacity, bool split)
+            {
+                if (split)
+                {
+                    Elements = capacity == 0 ? Array.Empty<TElement>() : new TElement[capacity];
+                    Priorities = capacity == 0 ? Array.Empty<TPriority>() : new TPriority[capacity];
+                }
+                else
+                {
+                    _rows = capacity == 0 ? Array.Empty<(TElement, TPriority)>() : new (TElement, TPriority)[capacity];
+                }
+            }
+
+            public NodeStorage((TElement, TPriority)[] rows, int count, bool split)
+                : this(split ? rows.Length : 0, split)
+            {
+                if (split)
+                {
+                    for (int i = 0; i < count; i++)
+                        (Elements![i], Priorities![i]) = rows[i];
+                }
+                else
+                {
+                    _rows = rows;
+                }
+            }
+
+            public readonly (TElement Element, TPriority Priority)[]? Rows => _rows;
+            public readonly int Length => _rows?.Length ?? Elements!.Length;
+
+            public (TElement Element, TPriority Priority) this[int index]
+            {
+                readonly get => _rows is { } rows ? rows[index] : (Elements![index], Priorities![index]);
+                set
+                {
+                    if (_rows is { } rows)
+                        rows[index] = value;
+                    else
+                        (Elements![index], Priorities![index]) = value;
+                }
+            }
+
+            public readonly TElement ElementAt(int index) =>
+                _rows is { } rows ? rows[index].Element : Elements![index];
+
+            public void Resize(int capacity)
+            {
+                if (_rows is not null)
+                {
+                    Array.Resize(ref _rows, capacity);
+                }
+                else
+                {
+                    // Allocate both arrays before publishing either of them.
+                    TElement[]? elements = Elements;
+                    TPriority[]? priorities = Priorities;
+                    Array.Resize(ref elements, capacity);
+                    Array.Resize(ref priorities, capacity);
+                    Elements = elements;
+                    Priorities = priorities;
+                }
+            }
+
+            public readonly void Clear(int count)
+            {
+                if (_rows is { } rows)
+                    Array.Clear(rows, 0, count);
+                else
+                    Array.Clear(Elements!, 0, count);
+            }
+
+            public readonly void CopyFrom(ICollection<(TElement, TPriority)> collection, int count)
+            {
+                if (_rows is { } rows)
+                {
+                    collection.CopyTo(rows, 0);
+                }
+                else
+                {
+                    var items = new (TElement, TPriority)[count];
+                    collection.CopyTo(items, 0);
+                    for (int i = 0; i < count; i++)
+                        (Elements![i], Priorities![i]) = items[i];
+                }
+            }
+
+            public readonly void CopyTo(Array array, int index, int count)
+            {
+                if (_rows is { } rows)
+                {
+                    Array.Copy(rows, 0, array, index, count);
+                }
+                else
+                {
+                    var items = new (TElement, TPriority)[count];
+                    for (int i = 0; i < count; i++)
+                        items[i] = (Elements![i], Priorities![i]);
+                    Array.Copy(items, 0, array, index, count);
+                }
             }
         }
 
@@ -970,7 +1173,7 @@ namespace System.Collections.Generic
 
                 try
                 {
-                    Array.Copy(_queue._nodes, 0, array, index, _queue._size);
+                    _queue._nodes.CopyTo(array, index, _queue._size);
                 }
                 catch (ArrayTypeMismatchException)
                 {

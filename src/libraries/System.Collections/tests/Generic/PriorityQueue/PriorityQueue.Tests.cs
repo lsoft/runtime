@@ -10,6 +10,60 @@ namespace System.Collections.Tests
 {
     public partial class PriorityQueue_NonGeneric_Tests : TestBase
     {
+        [Fact]
+        public void PriorityQueue_PriorityColumn_MutationsAndChildTies()
+        {
+            const string SwitchName = "System.Collections.ExperimentalPriorityQueueColumns";
+            AppContext.TryGetSwitch(SwitchName, out bool enabled);
+            try
+            {
+                AppContext.SetSwitch(SwitchName, true);
+                VerifyPriorityColumn(static i => i);
+                VerifyPriorityColumn(static i => (long)i << 34);
+            }
+            finally
+            {
+                AppContext.SetSwitch(SwitchName, enabled);
+            }
+        }
+
+        private readonly record struct ColumnItem(int Id);
+
+        private static void VerifyPriorityColumn<TPriority>(Func<int, TPriority> createPriority)
+        {
+            var items = new[]
+            {
+                (new ColumnItem(0), createPriority(0)),
+                (new ColumnItem(1), createPriority(1)),
+                (new ColumnItem(2), createPriority(1)),
+                (new ColumnItem(3), createPriority(1)),
+                (new ColumnItem(4), createPriority(1)),
+                (new ColumnItem(5), createPriority(6)),
+            };
+            var queue = new PriorityQueue<ColumnItem, TPriority>(items);
+            Assert.Equal(new ColumnItem(0), queue.Dequeue());
+            Assert.Equal(new ColumnItem(1), queue.Peek());
+
+            queue.Clear();
+            queue.EnqueueRange(items);
+            queue.EnsureCapacity(128);
+            Assert.True(queue.Remove(new ColumnItem(3), out ColumnItem removed, out TPriority priority));
+            Assert.Equal(new ColumnItem(3), removed);
+            Assert.Equal(createPriority(1), priority);
+            queue.TrimExcess();
+            Assert.Equal(queue.Count, queue.Capacity);
+
+            var copy = new (ColumnItem, TPriority)[queue.Count];
+            ((ICollection)queue.UnorderedItems).CopyTo(copy, 0);
+            Assert.Equal(queue.UnorderedItems.ToArray(), copy);
+            Assert.Equal(new ColumnItem(0), queue.Dequeue());
+            Assert.Equal(createPriority(1), queue.UnorderedItems.First().Priority);
+
+            var reversed = Comparer<TPriority>.Create((left, right) => Comparer<TPriority>.Default.Compare(right, left));
+            var custom = new PriorityQueue<ColumnItem, TPriority>(items, reversed);
+            Assert.Equal(new ColumnItem(5), custom.Dequeue());
+        }
+
         protected PriorityQueue<string, int> CreateSmallPriorityQueue(out HashSet<(string, int)> items)
         {
             items = new HashSet<(string, int)>
