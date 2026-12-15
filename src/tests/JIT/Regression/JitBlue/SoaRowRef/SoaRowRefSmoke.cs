@@ -602,6 +602,21 @@ internal static class SoaRowRefSmoke
                     compactRows[0].Cost != (useRightArray ? 20 : 17) ||
                     holder.Small.Cost != (useRightArray ? 17 : 20))
                     return 75;
+                Ticket[] virtualPair = [initial, initial];
+                var leftHolder = new TicketHolder { Value = initial };
+                var rightHolder = new TicketHolder { Value = initial };
+                foreach (bool interfaceCall in new[] { false, true })
+                {
+                    CallVirtualRefPair(new FirstListReceiver(), virtualPair, leftHolder, rightHolder,
+                                       useLeftArray, useRightArray, interfaceCall);
+                    CallVirtualRefPair(new SecondListReceiver(), virtualPair, leftHolder, rightHolder,
+                                       useLeftArray, useRightArray, interfaceCall);
+                }
+                if (virtualPair[0].Cost != initial.Cost + (useLeftArray ? 2 : 0) ||
+                    virtualPair[1].Cost != initial.Cost + (useRightArray ? 2 : 0) ||
+                    leftHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 2) ||
+                    rightHolder.Value.Cost != initial.Cost + (useRightArray ? 0 : 2))
+                    throw new Exception("Virtual two-ref call lost its selected alias");
             }
         }
 
@@ -1734,13 +1749,21 @@ internal static class SoaRowRefSmoke
         return ref middle;
     }
 
-    private abstract class ListReceiver
+    private interface IRefPairReceiver
+    {
+        ref Ticket Choose(ref Ticket left, ref Ticket right);
+    }
+
+    private abstract class ListReceiver : IRefPairReceiver
     {
         public abstract long Update(ref Ticket row, long delta, ref SmallTicket small);
+        public abstract ref Ticket Choose(ref Ticket left, ref Ticket right);
     }
 
     private sealed class FirstListReceiver : ListReceiver
     {
+        public override ref Ticket Choose(ref Ticket left, ref Ticket right) => ref left;
+
         public override long Update(ref Ticket row, long delta, ref SmallTicket small)
         {
             row.Cost += delta;
@@ -1750,6 +1773,12 @@ internal static class SoaRowRefSmoke
 
     private sealed class SecondListReceiver : ListReceiver
     {
+        public override ref Ticket Choose(ref Ticket left, ref Ticket right)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            return ref right;
+        }
+
         public override long Update(ref Ticket row, long delta, ref SmallTicket small)
         {
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -1761,6 +1790,24 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallVirtualArgumentList(ListReceiver receiver, Ticket[] rows, SmallTicket[] small) =>
         receiver.Update(ref rows[0], 7, ref small[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallVirtualRefPair(ListReceiver receiver, Ticket[] rows, TicketHolder leftHolder,
+                                           TicketHolder rightHolder, bool useLeftArray, bool useRightArray,
+                                           bool interfaceCall)
+    {
+        ref Ticket left = ref leftHolder.Value;
+        if (useLeftArray)
+            left = ref rows[0];
+        ref Ticket right = ref rightHolder.Value;
+        if (useRightArray)
+            right = ref rows[1];
+        ref Ticket selected = ref (interfaceCall
+            ? ref ((IRefPairReceiver)receiver).Choose(ref left, ref right)
+            : ref receiver.Choose(ref left, ref right));
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        selected.Cost++;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeDifferentRows(Ticket[] full, SmallTicket[] small, TicketHolder holder,

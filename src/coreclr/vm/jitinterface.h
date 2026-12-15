@@ -47,6 +47,7 @@ class CalledMethod;
 
 void FlushVirtualFunctionPointerCaches();
 MethodDesc* GetSoaRefStubSource(MethodDesc* method);
+MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, MethodDesc* bridge);
 MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration = false, bool mixedResult = false,
                                  bool mixedArgs = false, bool delegateReceiver = false);
 

@@ -568,7 +568,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // This is the static method descriptor describing the call.
     // It is not the destination of the call, which we must compute.
-    MethodDesc* soaStatic = GetSoaRefStubSource(pStaticMD);
+    MethodDesc* declaredBridge = pStaticMD;
+    MethodDesc* soaStatic = GetSoaRefStubSource(declaredBridge);
     const bool individualDelegate = pStaticMD == nullptr &&
         reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) == CORINFO_SOA_REF_UNCACHED_DELEGATE &&
         objRef->GetMethodTable()->IsDelegate();
@@ -705,7 +706,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
                 : pStaticMD;
             if (soaStatic != nullptr)
             {
-                pTargetMD = GetOrCreateSoaRefBridge(pTargetMD);
+                pTargetMD = GetSoaRefVirtualTarget(pTargetMD, soaStatic, declaredBridge);
                 if (pTargetMD == nullptr)
                     COMPlusThrow(kPlatformNotSupportedException);
             }

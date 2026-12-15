@@ -5175,8 +5175,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     STANDARD_VM_CONTRACT;
     bool returnsRef;
     TypeHandle element = GetSoaRefEntryElement(original, &returnsRef, dispatchDeclaration);
-    if (element.IsNull() || (mixedResult && (!returnsRef || !original->IsStatic() || dispatchDeclaration)) ||
-        (mixedArgs && (!original->IsStatic() || dispatchDeclaration)))
+    if (element.IsNull() || (mixedResult && !returnsRef) ||
+        ((mixedResult || mixedArgs) && (delegateReceiver || IsSoaRefDelegateDeclaration(original))))
         return nullptr;
 
     MetaSig sourceSig(original);
@@ -5350,6 +5350,21 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     tracker.SuppressRelease();
     return cache->InsertStubMethodDesc(stub, blob);
+}
+
+MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, MethodDesc* bridge)
+{
+    STANDARD_VM_CONTRACT;
+    CORINFO_SIG_INFO sig{};
+    AddSoaRefBridgeSigFlags(declaration, &sig);
+    if ((sig.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) != 0)
+        return GetOrCreateSoaRefBridge(target);
+
+    const unsigned expected = 3 + ((sig.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0) +
+                              ((sig.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0) +
+                              2 * ((sig.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0);
+    const unsigned extra = MetaSig(bridge).NumFixedArgs() - expected;
+    return GetOrCreateSoaRefBridge(target, false, (extra & 1) != 0, (extra & 2) != 0);
 }
 
 void CEEInfo::getCallInfo(
