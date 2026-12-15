@@ -7144,24 +7144,66 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     if (ordinary.sig.numArgs > 2)
         return impConsumeSharedSoaArgumentList(ordinary, &token);
 
-    const SoaRefOperand* row = impStackTop().seTypeInfo.GetSoaRefOperand();
-    if (row == nullptr || ordinary.sig.numArgs != 1 || varTypeIsStruct(JITtype2varType(ordinary.sig.retType)))
+    const unsigned count = ordinary.sig.numArgs;
+    if (count == 0 || impStackHeight() < count || varTypeIsStruct(JITtype2varType(ordinary.sig.retType)))
         return false;
-    CORINFO_CLASS_HANDLE arg = info.compCompHnd->getArgClass(&ordinary.sig, ordinary.sig.args);
+    CORINFO_ARG_LIST_HANDLE rowArg = ordinary.sig.args;
+    unsigned rowOffset = 0;
+    var_types valueType = TYP_UNDEF;
+    if (count == 2)
+    {
+        CORINFO_ARG_LIST_HANDLE second = info.compCompHnd->getArgNext(rowArg);
+        CORINFO_ARG_LIST_HANDLE valueArg;
+        const CorInfoType firstType = strip(info.compCompHnd->getArgType(&ordinary.sig, rowArg, nullptr));
+        const CorInfoType secondType = strip(info.compCompHnd->getArgType(&ordinary.sig, second, nullptr));
+        const bool firstByref = firstType == CORINFO_TYPE_BYREF;
+        if ((firstByref && (secondType == CORINFO_TYPE_BYREF || secondType == CORINFO_TYPE_VALUECLASS)) ||
+            (firstType == CORINFO_TYPE_VALUECLASS && secondType == CORINFO_TYPE_BYREF))
+            return impConsumeSharedSoaArgumentList(ordinary, &token);
+        if (firstByref)
+        {
+            rowOffset = 1;
+            valueArg = second;
+        }
+        else
+        {
+            valueArg = rowArg;
+            rowArg = second;
+        }
+        const CorInfoType declaredType = strip(info.compCompHnd->getArgType(&ordinary.sig, valueArg, nullptr));
+        if (!((declaredType >= CORINFO_TYPE_BOOL && declaredType <= CORINFO_TYPE_DOUBLE) ||
+              declaredType == CORINFO_TYPE_CLASS))
+            return false;
+        if (impStackTop(1 - rowOffset).seTypeInfo.GetSoaRefOperand() != nullptr)
+            return false;
+        valueType = JITtype2varType(declaredType);
+    }
+    const SoaRefOperand* row = impStackTop(rowOffset).seTypeInfo.GetSoaRefOperand();
+    if (row == nullptr)
+        return false;
+    CORINFO_CLASS_HANDLE arg = info.compCompHnd->getArgClass(&ordinary.sig, rowArg);
     CORINFO_CLASS_HANDLE element = nullptr;
     if (arg == nullptr || info.compCompHnd->getChildType(arg, &element) != CORINFO_TYPE_VALUECLASS ||
         element != row->elementClass)
         return false;
     const bool returnsRef = ordinary.sig.retType == CORINFO_TYPE_BYREF;
     if (returnsRef && ordinary.sig.retTypeSigClass != arg)
-        return false;
+        return impConsumeSharedSoaArgumentList(ordinary, &token);
     bool runtimeLookup;
     GenTree* method = impTokenToHandle(&token, &runtimeLookup);
     if (!runtimeLookup || method == nullptr)
         return false;
 
     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA shared call operands"));
-    impPopStack(1);
+    unsigned valueTemp = BAD_VAR_NUM;
+    if (count == 2)
+    {
+        GenTree* value = impImplicitR4orR8Cast(impStackTop(1 - rowOffset).val, valueType);
+        value = impImplicitIorI4Cast(value, valueType);
+        valueTemp = lvaGrabTemp(true DEBUGARG("Ordinary shared SoA argument"));
+        impStoreToTemp(valueTemp, value, CHECK_SPILL_ALL);
+    }
+    impPopStack(count);
     const bool mixed = row->raw != BAD_VAR_NUM;
     GenTree* ordinaryMethod = nullptr;
     if (mixed)
@@ -7188,12 +7230,24 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     GenTreeCall* call = gtNewIndCallNode(target, type, impCurStmtDI);
     call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->array, TYP_REF)));
     call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->index, TYP_I_IMPL)));
+    auto pushValue = [&](GenTreeCall* entry) {
+        if (valueTemp != BAD_VAR_NUM)
+        {
+            GenTree* value = gtNewLclvNode(valueTemp, lvaGetDesc(valueTemp)->TypeGet());
+            entry->gtArgs.PushBack(this, NewCallArg::Primitive(value, valueType));
+        }
+    };
+    pushValue(call);
     GenTreeCall* ordinaryEntry = nullptr;
     if (mixed)
     {
         GenTree* rawTarget = loadTarget(gtNewNull(), ordinaryMethod, CORINFO_SOA_REF_SHARED_ORDINARY_METHOD, true);
         ordinaryEntry = gtNewIndCallNode(rawTarget, returnsRef ? TYP_BYREF : type, impCurStmtDI);
+        if (rowOffset == 0)
+            pushValue(ordinaryEntry);
         ordinaryEntry->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->raw, TYP_BYREF)));
+        if (rowOffset != 0)
+            pushValue(ordinaryEntry);
     }
     if (returnsRef)
     {

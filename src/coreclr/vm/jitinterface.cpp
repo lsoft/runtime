@@ -5370,6 +5370,22 @@ MethodDesc* GetSoaRefVirtualTarget(MethodDesc* target, MethodDesc* declaration, 
     return GetOrCreateSoaRefBridge(target, false, (extra & 1) != 0, (extra & 2) != 0);
 }
 
+MethodDesc* GetSoaRefSharedListTarget(MethodDesc* target)
+{
+    STANDARD_VM_CONTRACT;
+    MetaSig sig(target);
+    if (UsesSoaArgumentList(target, sig))
+        return GetOrCreateSoaRefBridge(target);
+    if (sig.NumFixedArgs() != 2)
+        return nullptr;
+    const bool returnsRef = sig.GetRetTypeHandleThrowing().IsByRef();
+    while (sig.NextArg() != ELEMENT_TYPE_END)
+        if (GetSoaArgumentElement(sig.GetLastTypeHandleThrowing()).IsNull())
+            return nullptr;
+    // The short mixed two-row entry has the same physical signature as the list entry.
+    return GetOrCreateSoaRefBridge(target, false, returnsRef, true);
+}
+
 void CEEInfo::getCallInfo(
             CORINFO_RESOLVED_TOKEN * pResolvedToken,
             CORINFO_RESOLVED_TOKEN * pConstrainedResolvedToken,

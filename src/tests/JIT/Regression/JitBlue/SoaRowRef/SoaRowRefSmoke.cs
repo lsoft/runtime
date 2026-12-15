@@ -549,6 +549,8 @@ internal static class SoaRowRefSmoke
                 CallSharedList<object>(sharedListRows, sharedListSmall, holder, mask) != initial.Cost + 9 ||
                 sharedListRows[0].Cost != initial.Cost + ((mask & 1) != 0 ? 9 : 0) ||
                 holder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 9 : 0) ||
+                sharedListRows[0].From != initial.From + ((mask & 1) != 0 ? 2 : 0) ||
+                holder.Value.From != initial.From + ((mask & 1) == 0 ? 2 : 0) ||
                 sharedListSmall[0].Cost != 50 + ((mask & 2) != 0 ? 16 : 0) ||
                 holder.Small.Cost != 50 + ((mask & 2) == 0 ? 16 : 0))
                 throw new Exception("Shared generic argument list lost an alias");
@@ -1787,8 +1789,10 @@ internal static class SoaRowRefSmoke
             right = ref small[0];
         long value = UpdateSharedList<T>(ref left, 7, ref right);
         ref SmallTicket selected = ref SelectSharedList<T>(ref left, 7, ref right);
+        ref Ticket selectedPair = ref SelectSharedRowPair<T>(ref left, ref right);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         selected.Cost++;
+        selectedPair.From++;
         return value;
     }
 
@@ -1809,15 +1813,39 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket SelectSharedRowPair<T>(ref Ticket left, ref SmallTicket right) where T : class
+    {
+        GC.KeepAlive(typeof(T));
+        GC.KeepAlive(right.Cost);
+        return ref left;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallMixedFromSharedGeneric<T>(Ticket[] rows, TicketHolder holder, bool useArray) where T : class
     {
         ref Ticket row = ref holder.Value;
         if (useArray)
             row = ref rows[0];
-        long value = UpdateSharedGeneric<T>(ref row);
-        ref Ticket selected = ref ForwardShared<T>(ref row);
+        long value = UpdateSharedWithValue<T>(24, ref row);
+        ref Ticket selected = ref ForwardSharedWithValue<T>(ref row, 77);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         return value + ++selected.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UpdateSharedWithValue<T>(int marker, ref Ticket row) where T : class
+    {
+        if (marker != 24)
+            throw new Exception("Shared generic call lost its leading value");
+        return UpdateSharedGeneric<T>(ref row);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ForwardSharedWithValue<T>(ref Ticket row, int marker) where T : class
+    {
+        if (marker != 77)
+            throw new Exception("Shared generic call lost its trailing value");
+        return ref ForwardShared<T>(ref row);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
