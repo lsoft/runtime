@@ -5088,7 +5088,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
                                     result.IsValueType();
         if (!refResult && !ordinaryResult)
             return TypeHandle();
-        if (IsSoaRefDelegateDeclaration(method) ||
+        if (!delegateDeclaration &&
             ((!dispatchDeclaration || !method->IsVtableMethod()) && method->GetILHeader() == nullptr))
             return TypeHandle();
         TypeHandle firstElement;
@@ -5184,7 +5184,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     MetaSig sourceSig(original);
     const bool generalArgs = UsesSoaArgumentList(original, sourceSig);
-    if (generalArgs && delegateReceiver)
+    if (generalArgs && delegateReceiver && (!original->IsStatic() || sourceSig.NumFixedArgs() < 3))
         return nullptr;
 
     LoaderAllocator* allocator = original->GetLoaderAllocator();
@@ -5227,7 +5227,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     if (generalArgs)
     {
         MetaSig count(original);
-        slotCount = count.NumFixedArgs() + hasReceiver + (returnsRef ? 2 : 0);
+        slotCount = count.NumFixedArgs() + hasReceiver + delegateReceiver + (returnsRef ? 2 : 0);
         while (count.NextArg() != ELEMENT_TYPE_END)
             if (!GetSoaArgumentElement(count.GetLastTypeHandleThrowing()).IsNull())
                 slotCount += 2;
@@ -8136,7 +8136,22 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     {
         CORINFO_SIG_INFO& args = methInfo->args;
         AddSoaRefBridgeSigFlags(source, &args);
-        if ((args.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) == 0)
+        if ((args.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) != 0)
+        {
+            // An open static delegate target has an extra unused receiver slot.
+            if (source->IsStatic())
+            {
+                MetaSig sourceSig(source);
+                unsigned expected = sourceSig.NumFixedArgs() +
+                    2u * ((args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0);
+                while (sourceSig.NextArg() != ELEMENT_TYPE_END)
+                    if (!GetSoaArgumentElement(sourceSig.GetLastTypeHandleThrowing()).IsNull())
+                        expected += 2;
+                if (args.numArgs == expected + 1)
+                    args.callConv = static_cast<CorInfoCallConv>(args.callConv | CORINFO_CALLCONV_SOA_DELEGATE_RECEIVER);
+            }
+        }
+        else
         {
             MetaSig physical(ftn);
             physical.NextArg();

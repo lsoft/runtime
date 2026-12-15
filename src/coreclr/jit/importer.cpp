@@ -6962,6 +6962,8 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     if (arrayGetter && !returnsRef)
         return false;
     const bool hasReceiver = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
+    const bool isDelegate = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_DELEGATE) != 0;
+    const bool needsReceiver = hasReceiver || isDelegate;
     CORINFO_SIG_INFO inputSig = bridge.sig;
     if (returnsRef)
         inputSig.numArgs -= 2;
@@ -6971,7 +6973,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
         inputSig.numArgs--;
     }
     const unsigned count = impDecodeSoaArguments(&inputSig, slots);
-    if (impStackHeight() < count + hasReceiver || (hasReceiver && !impStackTop(count).val->TypeIs(TYP_REF)))
+    if (impStackHeight() < count + needsReceiver || (needsReceiver && !impStackTop(count).val->TypeIs(TYP_REF)))
         return false;
 
     bool hasLogicalArgument = false;
@@ -6997,7 +6999,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     const var_types retType = JITtype2varType(bridge.sig.retType);
     GenTree* receiver = nullptr;
     GenTreeCall* call;
-    if (hasReceiver)
+    if (needsReceiver)
     {
         const unsigned temp = lvaGrabTemp(true DEBUGARG("SoA argument list receiver"));
         impStoreToTemp(temp, impStackTop(count).val, CHECK_SPILL_NONE);
@@ -7008,9 +7010,11 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
         assert(receiver != nullptr);
         CORINFO_CLASS_HANDLE declaringType = reinterpret_cast<CORINFO_CLASS_HANDLE>(
             reinterpret_cast<size_t>(bridge.contextHandle) & ~CORINFO_CONTEXTFLAGS_MASK);
+        GenTree* lookupType = isDelegate ? gtNewIconNode(CORINFO_SOA_REF_UNCACHED_DELEGATE, TYP_I_IMPL)
+                                        : gtNewIconEmbClsHndNode(declaringType);
         GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
             CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtCloneExpr(receiver),
-            gtNewIconEmbMethHndNode(bridge.hMethod), gtNewIconEmbClsHndNode(declaringType));
+            gtNewIconEmbMethHndNode(bridge.hMethod), lookupType);
         const unsigned target = lvaGrabTemp(true DEBUGARG("SoA argument list target"));
         impStoreToTemp(target, lookup, CHECK_SPILL_NONE);
         call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), retType, impCurStmtDI);
@@ -7022,10 +7026,17 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
         call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
     }
     impPushSoaCallArguments(call, slots, count);
-    if (hasReceiver)
+    if (needsReceiver)
     {
         impPopStack(1);
-        call->gtArgs.PushFront(this, NewCallArg::Primitive(receiver));
+        GenTree* targetReceiver = receiver;
+        if (isDelegate)
+        {
+            GenTree* address = gtNewOperNode(GT_ADD, TYP_BYREF, receiver,
+                gtNewIconNode(eeGetEEInfo()->offsetOfDelegateInstance, TYP_I_IMPL));
+            targetReceiver = gtNewIndir(TYP_REF, address);
+        }
+        call->gtArgs.PushFront(this, NewCallArg::Primitive(targetReceiver));
     }
     if (returnsRef)
     {
@@ -7913,7 +7924,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
         CORINFO_SIG_INFO inputSig = sig;
         if (returnsSoaRef)
             inputSig.numArgs -= 2;
-        if (bridgeHasReceiver)
+        if (bridgeHasReceiver || bridgeDummyReceiver)
         {
             inputSig.args = info.compCompHnd->getArgNext(inputSig.args);
             inputSig.numArgs--;
@@ -7923,7 +7934,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
         for (unsigned i = 0; i < generalCount; i++)
         {
             SoaArgumentSlot& slot = generalSlots[i];
-            slot.physical += bridgeHasReceiver;
+            slot.physical += bridgeHasReceiver || bridgeDummyReceiver;
             if (slot.element == nullptr)
                 continue;
             SoaRefLocal& row = generalRows[i];

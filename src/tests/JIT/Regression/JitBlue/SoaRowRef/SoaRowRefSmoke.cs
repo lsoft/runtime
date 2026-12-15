@@ -631,6 +631,20 @@ internal static class SoaRowRefSmoke
                     leftHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 2) ||
                     rightHolder.Value.Cost != initial.Cost + (useRightArray ? 0 : 2))
                     throw new Exception("Virtual two-ref call lost its selected alias");
+
+                Ticket[] delegateListRows = [initial];
+                SmallTicket[] delegateSmall = [new SmallTicket { Cost = 30 }];
+                var delegateListHolder = new TicketHolder { Value = initial, Small = new SmallTicket { Cost = 30 } };
+                var delegateReceiver = new GeneralDelegateReceiver(4);
+                CallDelegateArgumentList(SelectDelegateArgument, delegateListRows, delegateSmall, delegateListHolder,
+                                         useLeftArray, useRightArray);
+                CallDelegateArgumentList(delegateReceiver.Select, delegateListRows, delegateSmall, delegateListHolder,
+                                         useLeftArray, useRightArray);
+                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 10 : 0) ||
+                    delegateListHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 10) ||
+                    delegateSmall[0].Cost != 30 + (useRightArray ? 2 : 0) ||
+                    delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 2))
+                    throw new Exception("Three-argument delegate lost a selected alias");
             }
         }
 
@@ -1934,6 +1948,39 @@ internal static class SoaRowRefSmoke
     private interface IRefPairReceiver
     {
         ref Ticket Choose(ref Ticket left, ref Ticket right);
+    }
+
+    private delegate ref SmallTicket ListMutation(ref Ticket row, long delta, ref SmallTicket small);
+
+    private sealed class GeneralDelegateReceiver(long value)
+    {
+        public ref SmallTicket Select(ref Ticket row, long delta, ref SmallTicket small)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            row.Cost += delta + value;
+            return ref small;
+        }
+    }
+
+    private static ref SmallTicket SelectDelegateArgument(ref Ticket row, long delta, ref SmallTicket small)
+    {
+        row.Cost += delta;
+        return ref small;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallDelegateArgumentList(ListMutation callback, Ticket[] rows, SmallTicket[] small,
+                                                 TicketHolder holder, bool useArray, bool useSmallArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        ref SmallTicket second = ref holder.Small;
+        if (useSmallArray)
+            second = ref small[0];
+        ref SmallTicket result = ref callback(ref row, 3, ref second);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
     }
 
     private abstract class ListReceiver : IRefPairReceiver
