@@ -19,26 +19,22 @@ namespace System
             RuntimeHelpers.GetMethodTable(array)->IsSoaPrototypeArray;
 
         internal static void SortSoa<T>(T[] array, int index, int length, Comparison<T> comparison) =>
-            HeapSortSoa<T, object>(array, null, index, length, comparison);
+            SortSoaCore<T, object>(array, null, index, length, comparison);
 
         private static void SortSoa<TKey, TValue>(TKey[] keys, TValue[] items, int index, int length, IComparer<TKey>? comparer) =>
-            HeapSortSoa(keys, ReferenceEquals(keys, items) ? null : items, index, length,
+            SortSoaCore(keys, ReferenceEquals(keys, items) ? null : items, index, length,
                 (comparer ?? Comparer<TKey>.Default).Compare);
 
-        private static void HeapSortSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
+        private static void SortSoaCore<TKey, TValue>(TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
         {
+            if (length < 2)
+                return;
+
             // Indexed loads and stores gather and scatter rows through the JIT.
-            // Each swap keeps the key and its payload together before comparing again.
             try
             {
-                for (int root = (length >> 1) - 1; root >= 0; root--)
-                    DownHeapSoa(keys, items, index, root, length, comparison);
-
-                for (int end = length - 1; end > 0; end--)
-                {
-                    SwapSoa(keys, items, index, index + end);
-                    DownHeapSoa(keys, items, index, 0, end, comparison);
-                }
+                IntroSortSoa(keys, items, index, length,
+                    2 * (System.Numerics.BitOperations.Log2((uint)length) + 1), comparison);
             }
             catch (IndexOutOfRangeException)
             {
@@ -48,41 +44,6 @@ namespace System
             {
                 ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
             }
-        }
-
-        private static void DownHeapSoa<TKey, TValue>(
-            TKey[] keys, TValue[]? items, int index, int root, int length, Comparison<TKey> comparison)
-        {
-            int parents = length >> 1;
-            if (root >= parents)
-                return;
-
-            // The same key descends through the heap. Keep it and the chosen
-            // child as values so a swap doesn't gather either row again.
-            TKey key = keys[index + root];
-            do
-            {
-                int child = root * 2 + 1;
-                TKey childKey = keys[index + child];
-                if (child + 1 < length)
-                {
-                    TKey rightKey = keys[index + child + 1];
-                    if (comparison(childKey, rightKey) < 0)
-                    {
-                        child++;
-                        childKey = rightKey;
-                    }
-                }
-
-                if (comparison(key, childKey) >= 0)
-                    break;
-
-                keys[index + root] = childKey;
-                keys[index + child] = key;
-                SwapSoaItems(items, index + root, index + child);
-                root = child;
-            }
-            while (root < parents);
         }
 
         private static void SwapSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int left, int right)
@@ -100,6 +61,159 @@ namespace System
                 TValue item = items[left];
                 items[left] = items[right];
                 items[right] = item;
+            }
+        }
+
+        private static void HeapSortSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
+        {
+            for (int root = (length >> 1) - 1; root >= 0; root--)
+                DownHeapSoa(keys, items, index, root, length, comparison);
+
+            for (int end = length - 1; end > 0; end--)
+            {
+                SwapSoa(keys, items, index, index + end);
+                DownHeapSoa(keys, items, index, 0, end, comparison);
+            }
+        }
+
+        private static void DownHeapSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int root, int length, Comparison<TKey> comparison)
+        {
+            int parents = length >> 1;
+            if (root >= parents)
+                return;
+
+            int original = root;
+            TKey key = keys[index + root];
+            TValue item = items != null ? items[index + root] : default!;
+            try
+            {
+                do
+                {
+                    int child = root * 2 + 1;
+                    TKey childKey = keys[index + child];
+                    if (child + 1 < length)
+                    {
+                        TKey rightKey = keys[index + child + 1];
+                        if (comparison(childKey, rightKey) < 0)
+                        {
+                            child++;
+                            childKey = rightKey;
+                        }
+                    }
+
+                    if (comparison(key, childKey) >= 0)
+                        break;
+
+                    keys[index + root] = childKey;
+                    if (items != null)
+                        items[index + root] = items[index + child];
+                    root = child;
+                }
+                while (root < parents);
+            }
+            finally
+            {
+                if (root != original)
+                {
+                    keys[index + root] = key;
+                    if (items != null)
+                        items[index + root] = item;
+                }
+            }
+        }
+
+        private static void IntroSortSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int length, int depth, Comparison<TKey> comparison)
+        {
+            while (length > IntrosortSizeThreshold)
+            {
+                if (depth == 0)
+                {
+                    HeapSortSoa(keys, items, index, length, comparison);
+                    return;
+                }
+                depth--;
+
+                int left = index;
+                int last = index + length - 1;
+                int right = last;
+                TKey pivot = keys[index + (length >> 1)];
+                while (left <= right)
+                {
+                    TKey leftKey = keys[left];
+                    while (comparison(leftKey, pivot) < 0)
+                    {
+                        if (left == last)
+                            throw new IndexOutOfRangeException();
+                        leftKey = keys[++left];
+                    }
+
+                    TKey rightKey = keys[right];
+                    while (comparison(pivot, rightKey) < 0)
+                    {
+                        if (right == index)
+                            throw new IndexOutOfRangeException();
+                        rightKey = keys[--right];
+                    }
+
+                    if (left > right)
+                        break;
+
+                    if (left < right)
+                    {
+                        keys[left] = rightKey;
+                        keys[right] = leftKey;
+                        SwapSoaItems(items, left, right);
+                    }
+                    left++;
+                    right--;
+                }
+
+                int leftLength = right - index + 1;
+                int rightLength = last - left + 1;
+                if (leftLength < rightLength)
+                {
+                    IntroSortSoa(keys, items, index, leftLength, depth, comparison);
+                    index = left;
+                    length = rightLength;
+                }
+                else
+                {
+                    IntroSortSoa(keys, items, left, rightLength, depth, comparison);
+                    length = leftLength;
+                }
+            }
+
+            int end = index + length;
+            for (int i = index + 1; i < end; i++)
+            {
+                TKey key = keys[i];
+                TValue item = items != null ? items[i] : default!;
+                int hole = i;
+                try
+                {
+                    while (hole > index)
+                    {
+                        TKey previous = keys[hole - 1];
+                        if (comparison(key, previous) >= 0)
+                            break;
+                        keys[hole] = previous;
+                        if (items != null)
+                            items[hole] = items[hole - 1];
+                        hole--;
+                    }
+                }
+                finally
+                {
+                    if (hole != i)
+                    {
+                        keys[hole] = key;
+                        if (items != null)
+                            items[hole] = item;
+                    }
+                }
             }
         }
 

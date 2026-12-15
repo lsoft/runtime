@@ -2179,17 +2179,37 @@ internal static class SoaRowRefSmoke
             Array.Sort(rows, rows, comparer);
             CheckSortedTickets(rows, 0, count);
 
+            for (int i = 0; i < count; i++)
+                items[i] = labels[rows[i].Id % labels.Length];
             int comparisons = 0;
             try
             {
-                Array.Sort(rows, (left, right) => ++comparisons == 40
+                var throwingComparer = System.Collections.Generic.Comparer<Ticket>.Create((left, right) => ++comparisons == 40
                     ? throw new FormatException()
                     : comparison(right, left));
+                Array.Sort(rows, items, throwingComparer);
                 throw new Exception("SoA sort swallowed the comparer exception");
             }
             catch (InvalidOperationException e) when (e.InnerException is FormatException)
             {
                 CheckTicketPermutation(rows, 0, count);
+                for (int i = 0; i < count; i++)
+                    if (!ReferenceEquals(items[i], labels[rows[i].Id % labels.Length]))
+                        throw new Exception("An interrupted SoA sort separated a payload from its key");
+            }
+
+            Ticket[] small = [MakeSortTicket(1), MakeSortTicket(2), MakeSortTicket(0)];
+            comparisons = 0;
+            try
+            {
+                Array.Sort(small, (left, right) => ++comparisons == 3
+                    ? throw new FormatException()
+                    : comparison(left, right));
+                throw new Exception("SoA insertion sort swallowed the comparer exception");
+            }
+            catch (InvalidOperationException e) when (e.InnerException is FormatException)
+            {
+                CheckTicketPermutation(small, 0, small.Length);
             }
         }
     }
