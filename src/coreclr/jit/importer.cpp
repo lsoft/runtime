@@ -6827,17 +6827,17 @@ unsigned Compiler::impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot*
     return logicalCount;
 }
 
-bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
+bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, bool arrayGetter)
 {
-    if ((optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0 ||
+    if ((!arrayGetter && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0) ||
         (end - callCode < 1 + sizeof(mdToken)) ||
-        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (impStackHeight() < 3))
+        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (!arrayGetter && impStackHeight() < 3))
         return false;
 
     bool hasRow = false;
     for (unsigned i = 0; i < impStackHeight(); i++)
         hasRow |= impStackTop(i).seTypeInfo.GetSoaRefOperand() != nullptr;
-    if (!hasRow)
+    if (!arrayGetter && !hasRow)
         return false;
 
     CORINFO_RESOLVED_TOKEN token;
@@ -6846,7 +6846,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
         return false;
     CORINFO_SIG_INFO sourceSig;
     info.compCompHnd->getMethodSig(token.hMethod, &sourceSig);
-    if (sourceSig.numArgs <= 2)
+    if (!arrayGetter && sourceSig.numArgs <= 2)
         return false;
 
     CORINFO_CALL_INFO bridge;
@@ -6860,6 +6860,8 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
 
     auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[bridge.sig.numArgs];
     const bool returnsRef = SoaBridgeReturnsRef(bridge);
+    if (arrayGetter && !returnsRef)
+        return false;
     const bool hasReceiver = (bridge.methodFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
     CORINFO_SIG_INFO inputSig = bridge.sig;
     if (returnsRef)
@@ -6878,6 +6880,8 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
     {
         const StackEntry& entry = impStackTop(count - 1 - i);
         const SoaRefOperand* operand = entry.seTypeInfo.GetSoaRefOperand();
+        if (arrayGetter && slots[i].element != nullptr)
+            return false;
         if (operand != nullptr)
         {
             if (operand->elementClass != slots[i].element)
@@ -6887,7 +6891,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end)
         else if (entry.val->TypeIs(TYP_BYREF) != (slots[i].element != nullptr))
             return false;
     }
-    if (!hasLogicalArgument)
+    if (!hasLogicalArgument && !arrayGetter)
         return false;
 
     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA bridge argument list"));
@@ -11605,6 +11609,10 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                     eeGetCallInfo(&resolvedToken,
                                   (prefixFlags & PREFIX_CONSTRAINED) ? &constrainedResolvedToken : nullptr, flags,
                                   &callInfo);
+                    if (opcode == CEE_CALL && prefixFlags == 0 && callInfo.sig.retType == CORINFO_TYPE_BYREF &&
+                        (callInfo.methodFlags & CORINFO_FLG_SOA_ROW_REF_ENTRY) != 0 &&
+                        impConsumeSoaArgumentList(codeAddr - 1, codeEndp, true))
+                        break;
 
                     if (isAwait)
                     {

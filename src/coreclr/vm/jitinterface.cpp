@@ -4954,10 +4954,34 @@ static bool IsSoaRefValueArg(TypeHandle type)
            (kind >= ELEMENT_TYPE_BOOLEAN && kind <= ELEMENT_TYPE_R8) || kind == ELEMENT_TYPE_I || kind == ELEMENT_TYPE_U;
 }
 
+static bool IsSoaRefArrayGetter(MethodDesc* method)
+{
+    STANDARD_VM_CONTRACT;
+    // CoreLib has accessors whose contracts explicitly require contiguous storage.
+    if (!method->IsStatic() || method->GetModule()->IsSystem())
+        return false;
+
+    MetaSig sig(method);
+    TypeHandle result = sig.GetRetTypeHandleThrowing();
+    if (!result.IsByRef())
+        return false;
+    TypeHandle element = result.GetTypeParam();
+    bool hasBackingArray = false;
+    while (sig.NextArg() != ELEMENT_TYPE_END)
+    {
+        TypeHandle arg = sig.GetLastTypeHandleThrowing();
+        if (!IsSoaRefValueArg(arg))
+            return false;
+        hasBackingArray |= arg.IsArray() && arg.GetSignatureCorElementType() == ELEMENT_TYPE_SZARRAY &&
+                           arg.GetArrayElementTypeHandle() == element;
+    }
+    return hasBackingArray;
+}
+
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
 {
     MetaSig sig(original);
-    if (sig.NumFixedArgs() > 2)
+    if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(original))
     {
         signature->callConv = static_cast<CorInfoCallConv>(signature->callConv | CORINFO_CALLCONV_SOA_ARG_LIST);
         if (sig.GetRetTypeHandleThrowing().IsByRef())
@@ -5012,7 +5036,8 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         return TypeHandle();
 
     TypeHandle result = sig.GetRetTypeHandleThrowing();
-    if (sig.NumFixedArgs() > 2)
+    const bool arrayGetter = result.IsByRef() && IsSoaRefArrayGetter(method);
+    if (sig.NumFixedArgs() > 2 || arrayGetter)
     {
         const bool refResult = result.IsByRef();
         const bool ordinaryResult = sig.IsReturnTypeVoid() || IsSoaRefValueArg(result) ||
@@ -5044,7 +5069,9 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         }
         if (returnsRef != nullptr)
             *returnsRef = refResult;
-        return slots <= UINT16_MAX && !firstElement.IsNull() ? (refResult ? resultElement : firstElement) : TypeHandle();
+        return slots <= UINT16_MAX && (arrayGetter || !firstElement.IsNull())
+                   ? (refResult ? resultElement : firstElement)
+                   : TypeHandle();
     }
     sig.NextArg();
     TypeHandle argument = sig.GetLastTypeHandleThrowing();
@@ -5134,10 +5161,10 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
     const bool trailingReceiver = hasReceiver && delegateReceiver;
     MetaSig sourceSig(original);
-    const bool generalArgs = sourceSig.NumFixedArgs() > 2;
+    const bool generalArgs = sourceSig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(original);
     TypeHandle extraArg;
     bool boundValue = false;
-    if (sourceSig.NumFixedArgs() == 2)
+    if (!generalArgs && sourceSig.NumFixedArgs() == 2)
     {
         sourceSig.NextArg();
         TypeHandle firstArg = sourceSig.GetLastTypeHandleThrowing();

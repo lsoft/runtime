@@ -580,6 +580,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
     // helper bypasses the type-based cache for the delegate sentinel.
     if (reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) == CORINFO_SOA_REF_SHARED_METHOD)
     {
+        if (pStaticMD == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
         GCX_PREEMP();
         MethodDesc* target = GetOrCreateSoaRefBridge(pStaticMD);
         if (target == nullptr)
@@ -601,19 +603,24 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             MetaSig signature(soaStatic);
             TypeHandle result = signature.GetRetTypeHandleThrowing();
             signature.NextArg();
-            if (signature.NumFixedArgs() != 1 || !result.IsByRef() || result != signature.GetLastTypeHandleThrowing())
+            TypeHandle row = signature.GetLastTypeHandleThrowing();
+            if (signature.NumFixedArgs() != 1 || !row.IsByRef() || (result.IsByRef() && result != row))
                 COMPlusThrow(kPlatformNotSupportedException);
-            TypeHandle element = result.GetTypeParam();
+            TypeHandle element = row.GetTypeParam();
             if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
                 COMPlusThrow(kPlatformNotSupportedException);
 
             GCX_PREEMP();
             MethodTable* helpers = CoreLibBinder::GetClass(CLASS__VIRTUALDISPATCHHELPERS);
-            MethodDesc* dispatcher = MemberLoader::FindMethodByName(helpers, "InvokeSoaRowMulticast");
+            const bool returnsVoid = signature.IsReturnTypeVoid();
+            LPCUTF8 name = returnsVoid ? "InvokeSoaRowMulticastVoid" :
+                           result.IsByRef() ? "InvokeSoaRowMulticast" : "InvokeSoaRowMulticastValue";
+            MethodDesc* dispatcher = MemberLoader::FindMethodByName(helpers, name);
             if (dispatcher == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);
+            TypeHandle typeArgs[] = {element, result};
             dispatcher = MethodDesc::FindOrCreateAssociatedMethodDesc(
-                dispatcher, helpers, FALSE, Instantiation(&element, 1), FALSE);
+                dispatcher, helpers, FALSE, Instantiation(typeArgs, returnsVoid || result.IsByRef() ? 1 : 2), FALSE);
             dispatcher->PrepareForUseAsACallTargetOfANativeImage();
             addr = dispatcher->GetMultiCallableAddrOfCode();
         }

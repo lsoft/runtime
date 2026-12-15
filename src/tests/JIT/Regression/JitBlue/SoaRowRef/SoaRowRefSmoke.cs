@@ -320,6 +320,17 @@ internal static class SoaRowRefSmoke
             CallOpenInstance(openInstance, closedB, closedRows) != initial.Cost + 46 ||
             closedA.Calls != 4 || closedB.Calls != 3)
             return 87;
+        Ticket[] ordinaryDelegateResults = [initial];
+        VoidMutation increment = IncrementThroughDelegate;
+        VoidMutation twice = DoubleThroughDelegate;
+        CallVoidDelegate(increment + twice, ordinaryDelegateResults);
+        if (ordinaryDelegateResults[0].Cost != (initial.Cost + 1) * 2)
+            return 92;
+        SnapshotMutation snapshot = SnapshotThroughDelegate;
+        Ticket beforeLast = CallSnapshotDelegate(snapshot + snapshot, ordinaryDelegateResults);
+        if (beforeLast.Cost != (initial.Cost + 1) * 2 + 3 ||
+            ordinaryDelegateResults[0].Cost != beforeLast.Cost + 3)
+            return 93;
         try
         {
             CallSoaDelegate(cross, null!, second: true);
@@ -726,24 +737,14 @@ internal static class SoaRowRefSmoke
                 return 6;
         }
 
-        if (args.Length != 0 && args[0] == "expect-aos")
-        {
-            ReturnRef(rows, 1).Cost = 100;
-            PassRef(rows, 1);
-            return rows[1].Cost == 101 ? 0 : 7;
-        }
-
-        try
-        {
-            ReturnRef(rows, 1).Cost = 100;
-            return 8;
-        }
-        catch (PlatformNotSupportedException)
-        {
-        }
-
+        ref Ticket returnedByGetter = ref ReturnRef(rows, 1);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        returnedByGetter.Cost = 100;
         PassRef(rows, 1);
-        return rows[1].Cost == 83 ? 0 : 10;
+        var getterHolder = new TicketHolder { Value = initial };
+        SelectArrayGetter(rows, getterHolder, false).Cost += 5;
+        SelectArrayGetter(rows, getterHolder, true).Cost += 7;
+        return rows[1].Cost == 108 && getterHolder.Value.Cost == initial.Cost + 5 ? 0 : 10;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1220,6 +1221,8 @@ internal static class SoaRowRefSmoke
 
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
     private delegate ref Ticket OpenMutation(FinalRowRefReceiver receiver, ref Ticket row);
+    private delegate void VoidMutation(ref Ticket row);
+    private delegate Ticket SnapshotMutation(ref Ticket row);
 
     private static Ticket[] multicastOtherRows = Array.Empty<Ticket>();
 
@@ -1254,6 +1257,26 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallOpenInstance(OpenMutation callback, FinalRowRefReceiver receiver, Ticket[] rows) =>
         callback(receiver, ref rows[0]).Cost;
+
+    private static void IncrementThroughDelegate(ref Ticket row) => row.Cost++;
+
+    private static void DoubleThroughDelegate(ref Ticket row) => row.Cost *= 2;
+
+    private static Ticket SnapshotThroughDelegate(ref Ticket row)
+    {
+        Ticket snapshot = row;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += 3;
+        return snapshot;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallVoidDelegate(VoidMutation callback, Ticket[] rows) =>
+        callback(ref rows[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket CallSnapshotDelegate(SnapshotMutation callback, Ticket[] rows) =>
+        callback(ref rows[0]);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket AddThroughDelegate(ref Ticket row)
@@ -1737,6 +1760,14 @@ internal static class SoaRowRefSmoke
         ref Ticket row = ref rows[index];
         GC.KeepAlive(row.Id);
         Mutate(ref row, 1, 0);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket SelectArrayGetter(Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        if (useArray)
+            return ref rows[1];
+        return ref holder.Value;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

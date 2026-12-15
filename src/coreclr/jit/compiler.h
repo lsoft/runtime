@@ -5891,7 +5891,7 @@ private:
         CORINFO_CLASS_HANDLE element;
     };
     unsigned impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots);
-    bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end);
+    bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end, bool arrayGetter = false);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);
