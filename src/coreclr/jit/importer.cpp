@@ -9169,7 +9169,29 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 {
                     if (impStackHeight() != 1)
                         BADCODE("Invalid SoA ref bridge return stack");
-                    GenTree* address = impPopStack().val;
+                    const StackEntry result = impPopStack();
+                    if (const SoaRefOperand* row = result.seTypeInfo.GetSoaRefOperand())
+                    {
+                        CORINFO_CLASS_HANDLE array = info.compMethodInfo->args.retTypeClass;
+                        CORINFO_CLASS_HANDLE element = nullptr;
+                        if (info.compCompHnd->getChildType(array, &element) != CORINFO_TYPE_VALUECLASS ||
+                            element != row->elementClass)
+                            BADCODE("Invalid logical SoA ref return type");
+                        if (!returnsMixedRef && row->raw != BAD_VAR_NUM)
+                            impRequireLogicalSoaRef(row->array);
+                        GenTree* index = gtNewLclvNode(compMapILargNum(bridgeOutIndex), TYP_BYREF);
+                        impAppendTree(gtNewStoreIndNode(TYP_I_IMPL, index, gtNewLclvNode(row->index, TYP_I_IMPL),
+                                                        GTF_IND_TGT_NOT_HEAP), CHECK_SPILL_ALL, impCurStmtDI);
+                        if (returnsMixedRef && row->raw != BAD_VAR_NUM)
+                        {
+                            GenTree* raw = gtNewLclvNode(compMapILargNum(bridgeOutIndex + 1), TYP_BYREF);
+                            impAppendTree(gtNewStoreIndNode(TYP_BYREF, raw, gtNewLclvNode(row->raw, TYP_BYREF),
+                                                            GTF_IND_TGT_NOT_HEAP), CHECK_SPILL_ALL, impCurStmtDI);
+                        }
+                        impPushOnStack(gtNewLclvNode(row->array, TYP_REF), makeTypeInfo(CORINFO_TYPE_CLASS, array));
+                        goto RET;
+                    }
+                    GenTree* address = result.val;
                     if (returnsMixedRef && address->TypeIs(TYP_BYREF))
                     {
                         GenTree* outRaw = gtNewLclvNode(compMapILargNum(bridgeOutIndex + 1), TYP_BYREF);

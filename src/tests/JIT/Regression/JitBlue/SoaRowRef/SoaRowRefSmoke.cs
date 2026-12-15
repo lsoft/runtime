@@ -288,6 +288,26 @@ internal static class SoaRowRefSmoke
             CallSoaDelegate(closedRows, closedA.Update, second: true) != replacement.Cost + 66 ||
             closedA.Calls != 2 || closedB.Calls != 1)
             return 81;
+        OrdinaryMutation closedTarget = closedB.Update;
+        if (CallSoaDelegate(closedRows, first + closedTarget + second, second: true) != replacement.Cost + 101 ||
+            closedB.Calls != 2)
+            return 82;
+        multicastOtherRows = [initial];
+        OrdinaryMutation returnOther = ReturnOtherThroughDelegate;
+        if (CallSoaDelegate(closedRows, first + returnOther, second: true) != initial.Cost + 1 ||
+            closedRows[1].Cost != replacement.Cost + 112 || multicastOtherRows[0].Cost != initial.Cost + 1)
+            return 83;
+        OrdinaryMutation throwFromDelegate = ThrowThroughDelegate;
+        try
+        {
+            CallSoaDelegate(closedRows, first + throwFromDelegate + closedTarget, second: true);
+            return 84;
+        }
+        catch (FormatException)
+        {
+            if (closedRows[1].Cost != replacement.Cost + 121 || closedB.Calls != 2)
+                return 85;
+        }
         try
         {
             CallSoaDelegate(cross, null!, second: true);
@@ -300,7 +320,8 @@ internal static class SoaRowRefSmoke
         }
         if (args.Length == 0)
         {
-            foreach (OrdinaryMutation rejected in new[] { first + second, ordinary + first })
+            OrdinaryMutation unsupported = new UnsupportedRowRef().Update;
+            foreach (OrdinaryMutation rejected in new[] { first + unsupported, ordinary + unsupported })
             {
                 try
                 {
@@ -1167,6 +1188,20 @@ internal static class SoaRowRefSmoke
     }
 
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
+
+    private static Ticket[] multicastOtherRows = Array.Empty<Ticket>();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ReturnOtherThroughDelegate(ref Ticket row)
+    {
+        row.Cost += 2;
+        ref Ticket other = ref multicastOtherRows[0];
+        ObserveFlow();
+        return ref other;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket ThrowThroughDelegate(ref Ticket row) => throw new FormatException();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket AddThroughDelegate(ref Ticket row)
