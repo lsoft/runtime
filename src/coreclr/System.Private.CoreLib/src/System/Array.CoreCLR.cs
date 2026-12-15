@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace System
 {
@@ -482,6 +483,68 @@ namespace System
                 ref byte start = ref GetSoaPrototypeSegment(array, segment, index);
                 SpanHelpers.ClearWithoutReferences(ref start, (nuint)(uint)length * segment.Width);
             }
+        }
+
+        internal static void ReverseSoaPrototype(Array array, int index, int length)
+        {
+            Debug.Assert(length > 1);
+
+            // Each segment contains one fixed-width piece of every row. Reversing
+            // those pieces independently preserves the correspondence of the rows.
+            foreach (var segment in array.GetSoaPrototypeFieldLayout().Segments)
+            {
+                ref byte first = ref GetSoaPrototypeSegment(array, segment, index);
+                switch (segment.Width)
+                {
+                    case sizeof(int):
+                        SpanHelpers.Reverse(ref Unsafe.As<byte, int>(ref first), (nuint)length);
+                        break;
+                    case sizeof(long):
+                        SpanHelpers.Reverse(ref Unsafe.As<byte, long>(ref first), (nuint)length);
+                        break;
+                    case 16:
+                        SpanHelpers.Reverse(ref Unsafe.As<byte, Vector128<byte>>(ref first), (nuint)length);
+                        break;
+                    case 24:
+                        SpanHelpers.Reverse(ref Unsafe.As<byte, InlineArray3<ulong>>(ref first), (nuint)length);
+                        break;
+                    case 32:
+                        SpanHelpers.Reverse(ref Unsafe.As<byte, Vector256<byte>>(ref first), (nuint)length);
+                        break;
+                    default:
+                        ReverseSoaSegment(ref first, segment.Width, length);
+                        break;
+                }
+            }
+        }
+
+        private static void ReverseSoaSegment(ref byte first, uint width, int length)
+        {
+            Debug.Assert(width % sizeof(int) == 0);
+
+            ref byte last = ref Unsafe.AddByteOffset(ref first, (nuint)(length - 1) * width);
+            do
+            {
+                uint offset = 0;
+                for (; offset + sizeof(ulong) <= width; offset += sizeof(ulong))
+                {
+                    ref byte left = ref Unsafe.Add(ref first, offset);
+                    ref byte right = ref Unsafe.Add(ref last, offset);
+                    ulong value = Unsafe.ReadUnaligned<ulong>(ref left);
+                    Unsafe.WriteUnaligned(ref left, Unsafe.ReadUnaligned<ulong>(ref right));
+                    Unsafe.WriteUnaligned(ref right, value);
+                }
+                if (offset != width)
+                {
+                    ref byte left = ref Unsafe.Add(ref first, offset);
+                    ref byte right = ref Unsafe.Add(ref last, offset);
+                    uint value = Unsafe.ReadUnaligned<uint>(ref left);
+                    Unsafe.WriteUnaligned(ref left, Unsafe.ReadUnaligned<uint>(ref right));
+                    Unsafe.WriteUnaligned(ref right, value);
+                }
+                first = ref Unsafe.AddByteOffset(ref first, (nuint)width);
+                last = ref Unsafe.Subtract(ref last, width);
+            } while (Unsafe.IsAddressLessThan(ref first, ref last));
         }
 
         private static unsafe void CopyBetweenSoaAndOrdinary(Array soa, int soaIndex, Array ordinary, int ordinaryIndex, int length, bool store)

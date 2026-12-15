@@ -2392,6 +2392,14 @@ namespace System
                     return;
             }
 
+#if CORECLR
+            if (HasSoaLayout(array))
+            {
+                ReverseSoaPrototype(array, adjustedIndex, length);
+                return;
+            }
+#endif
+
             int i = index;
             int j = index + length - 1;
             while (i < j)
@@ -2435,7 +2443,7 @@ namespace System
 #if CORECLR
             if (HasSoaLayout(array))
             {
-                new Span<T>(array, index, length, soa: true).Reverse();
+                ReverseSoaPrototype(array, index, length);
                 return;
             }
 #endif
