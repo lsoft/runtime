@@ -42,6 +42,53 @@ namespace System
         private static void WriteSoaStrided<T>(ref byte data, int index, int columnScale, int rowMask, T value) =>
             throw new PlatformNotSupportedException();
 
+        [Intrinsic]
+        private static T ReadSoaPrepared<T>(int index, ref byte first, ref byte second, ref byte third, ref byte fourth) =>
+            throw new PlatformNotSupportedException();
+
+        internal static bool? SequenceEqualSoa<T>(T[] first, int firstStart, T[] second, int secondStart, int length,
+                                                  IEqualityComparer<T>? comparer)
+        {
+            Debug.Assert(HasSoaLayout(first) && HasSoaLayout(second));
+            Debug.Assert((uint)firstStart <= first.Length && (uint)length <= first.Length - firstStart);
+            Debug.Assert((uint)secondStart <= second.Length && (uint)length <= second.Length - secondStart);
+            if (length < 128 || (comparer != null && comparer != EqualityComparer<T>.Default))
+                return null;
+
+            // Cache the segment bases across the comparison loop. Larger layouts use
+            // indexed array loads instead of carrying more byrefs through each comparison.
+            SoaPrototypeSegment[] segments = first.GetSoaPrototypeFieldLayout().Segments;
+            if (segments.Length > 4)
+                return null;
+
+            ref byte a0 = ref GetSoaPrototypeSegment(first, segments[0], firstStart);
+            ref byte b0 = ref GetSoaPrototypeSegment(second, segments[0], secondStart);
+            ref byte a1 = ref GetSegmentOrNull(first, segments, 1, firstStart);
+            ref byte b1 = ref GetSegmentOrNull(second, segments, 1, secondStart);
+            ref byte a2 = ref GetSegmentOrNull(first, segments, 2, firstStart);
+            ref byte b2 = ref GetSegmentOrNull(second, segments, 2, secondStart);
+            ref byte a3 = ref GetSegmentOrNull(first, segments, 3, firstStart);
+            ref byte b3 = ref GetSegmentOrNull(second, segments, 3, secondStart);
+            return SequenceEqualPrepared<T>(length, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SequenceEqualPrepared<T>(int length, ref byte a0, ref byte a1, ref byte a2, ref byte a3,
+                                                     ref byte b0, ref byte b1, ref byte b2, ref byte b3)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                T left = ReadSoaPrepared<T>(i, ref a0, ref a1, ref a2, ref a3);
+                T right = ReadSoaPrepared<T>(i, ref b0, ref b1, ref b2, ref b3);
+                if (!EqualityComparer<T>.Default.Equals(left, right))
+                    return false;
+            }
+            return true;
+        }
+
+        private static ref byte GetSegmentOrNull(Array array, SoaPrototypeSegment[] segments, int segment, int start) =>
+            ref (segment < segments.Length ? ref GetSoaPrototypeSegment(array, segments[segment], start) : ref Unsafe.NullRef<byte>());
+
         // Describe either layout with the same data reference and two scalar parameters.
         // The JIT uses this mask to split the logical index into an AoS index and a column index.
         internal readonly ref struct SoaStridedView<T>

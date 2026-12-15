@@ -153,7 +153,59 @@ internal static class SoaLinq
             Check<LinqRow3>(expected, expectSoa);
         }
         CheckDirectSelectors(expectSoa);
+        CheckPaddedSequenceEqual(expectSoa);
+        CheckDecimalSequenceEqual(expectSoa);
         Console.WriteLine($"LINQ correctness passed with SoA {(expectSoa ? "enabled" : "disabled")}.");
+    }
+
+    private static void CheckDecimalSequenceEqual(bool expectSoa)
+    {
+        LinqRow2[] first = MakeRows<LinqRow2>(129, expectSoa);
+        LinqRow2[] second = MakeRows<LinqRow2>(129, expectSoa);
+        first[^1].Tax = 1.0m;
+        second[^1].Tax = 1.00m;
+        Require(first.SequenceEqual(second), "SequenceEqual must compare the decimal value");
+        second[^1].Tax = 1.01m;
+        Require(!first.SequenceEqual(second), "SequenceEqual must report a different decimal value");
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = 40)]
+    private struct PaddedSequenceRow : IEquatable<PaddedSequenceRow>
+    {
+        internal int Id;
+        [SoaPrototype.Soa] internal long Cost;
+        [SoaPrototype.Soa] internal long Offset;
+        [SoaPrototype.Soa] internal int Units;
+
+        public readonly bool Equals(PaddedSequenceRow other) =>
+            Id == other.Id && Cost == other.Cost && Offset == other.Offset && Units == other.Units;
+        public override readonly bool Equals(object? other) => other is PaddedSequenceRow row && Equals(row);
+        public override readonly int GetHashCode() => HashCode.Combine(Id, Cost, Offset, Units);
+    }
+
+    private static void CheckPaddedSequenceEqual(bool expectSoa)
+    {
+        var rows = new PaddedSequenceRow[129];
+        var list = new List<PaddedSequenceRow>(143);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            rows[i] = new PaddedSequenceRow { Id = i, Cost = i * 8, Offset = 17 - i, Units = i + 1 };
+            list.Add(rows[i]);
+        }
+
+        bool isSoa = false;
+        try
+        {
+            _ = MemoryMarshal.GetArrayDataReference(rows);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            isSoa = true;
+        }
+        Require(isSoa == expectSoa, "Padded SequenceEqual row layout");
+        Require(rows.SequenceEqual(list) && list.SequenceEqual(rows), "SequenceEqual with padding and different capacities");
+        rows[^1].Units++;
+        Require(!rows.SequenceEqual(list), "SequenceEqual must compare the last field of a padded row");
     }
 
     private struct SelectorRow
@@ -281,6 +333,41 @@ internal static class SoaLinq
         where T : struct, ILinqRow<T> =>
         Require(actual.Select(static row => row.Values).SequenceEqual(expected), operation);
 
+    private sealed class SequenceComparer<T>(int rejectAt = -1) : IEqualityComparer<T>
+        where T : struct, ILinqRow<T>
+    {
+        public int Calls { get; private set; }
+
+        public bool Equals(T left, T right)
+        {
+            int index = Calls++;
+            Require(left.Values.Id == index && right.Values.Id == index, "SequenceEqual comparison order");
+            return index != rejectAt;
+        }
+
+        public int GetHashCode(T value) => throw new InvalidOperationException("Unexpected hashing");
+    }
+
+    private static void CheckSequenceEqual<T>(IEnumerable<T> first, T[] array, List<T> list)
+        where T : struct, ILinqRow<T>
+    {
+        var comparer = new SequenceComparer<T>();
+        Require(first.SequenceEqual(list, comparer) && comparer.Calls == array.Length,
+            "SequenceEqual custom comparer must visit each pair");
+        comparer = new SequenceComparer<T>();
+        Require(first.SequenceEqual(array, comparer) && comparer.Calls == array.Length,
+            "SequenceEqual custom comparer must support array and list sources");
+
+        comparer = new SequenceComparer<T>(rejectAt: 0);
+        Require(first.SequenceEqual(first, comparer) == (array.Length == 0) &&
+            comparer.Calls == Math.Min(array.Length, 1), "SequenceEqual must use the comparer even on the same source");
+
+        comparer = new SequenceComparer<T>();
+        var shorter = new List<T>(array.Take(Math.Max(0, array.Length - 1)));
+        Require(first.SequenceEqual(shorter, comparer) == (array.Length == 0) && comparer.Calls == 0,
+            "SequenceEqual with different lengths must skip comparisons");
+    }
+
     private static void Check<T>(LinqValues[] expected, bool soa) where T : struct, ILinqRow<T>
     {
         T[] array = MakeRows<T>(expected.Length, soa);
@@ -306,6 +393,7 @@ internal static class SoaLinq
             EqualRows(source.Concat(source).Distinct().ToArray(), expected, $"{name}: Concat/Distinct");
             EqualRows(source.Chunk(5).SelectMany(static chunk => chunk), expected, $"{name}: Chunk");
             Require(source.SequenceEqual(array) && source.SequenceEqual(list), $"{name}: SequenceEqual");
+            CheckSequenceEqual(source, array, list);
             Require(!source.SequenceEqual(array.Append(T.Create(1000))), $"{name}: unequal length");
             Require(source.GroupBy(static row => row.Values.Route).Select(static group => (group.Key, group.Count()))
                 .SequenceEqual(expected.GroupBy(static row => row.Route).Select(static group => (group.Key, group.Count()))), $"{name}: GroupBy");
@@ -335,9 +423,46 @@ internal static class SoaLinq
                 source.Max(static row => row.Key) == expected.Max(static row => row.Cost), $"{name}: Average/Min/Max");
             Require(source.Contains(array[^1]) && source.Contains(array[^1], null) &&
                 !source.Contains(T.Create(1000)), $"{name}: Contains");
+            CheckPredicatesAndContains(source, expected, name);
             var changed = new List<T>(list) { [count - 1] = T.Create(1000) };
             Require(!source.SequenceEqual(changed), $"{name}: unequal final row");
         }
+
+        if (array.Length > 1)
+        {
+            ReadOnlySpan<T> slice = array.AsSpan(1);
+            Require(slice.IndexOf(array[^1], null) == array.Length - 2, "SoA slice IndexOf with comparer");
+        }
+    }
+
+    private static void CheckPredicatesAndContains<T>(IEnumerable<T> source, LinqValues[] expected, string name)
+        where T : struct, ILinqRow<T>
+    {
+        int seen = 0;
+        int count = source.Count(row =>
+        {
+            Require(row.Values == expected[seen++], $"{name}: Count predicate order");
+            return true;
+        });
+        Require(count == expected.Length && seen == expected.Length, $"{name}: Count predicate calls");
+
+        int stop = expected.Length / 2;
+        seen = 0;
+        bool all = source.All(row =>
+        {
+            Require(row.Values == expected[seen], $"{name}: All predicate order");
+            return seen++ < stop;
+        });
+        Require(!all && seen == stop + 1, $"{name}: All short circuit");
+
+        T probe = T.Create(1000);
+        seen = 0;
+        var comparer = EqualityComparer<T>.Create((row, value) =>
+        {
+            Require(row.Values == expected[seen] && value.Equals(probe), $"{name}: Contains comparer arguments");
+            return seen++ == stop;
+        });
+        Require(source.Contains(probe, comparer) && seen == stop + 1, $"{name}: Contains short circuit");
     }
 
     private static Query<T>[] GetQueries<T>(T[] rows, T[] equalRows, Func<T, long> directSelector) where T : struct, ILinqRow<T>

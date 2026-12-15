@@ -88,6 +88,16 @@ namespace System
 #endif
         }
 
+        internal bool? SequenceEqualPrepared(T[] first, int firstStart, T[] second, int secondStart, int length,
+                                            System.Collections.Generic.IEqualityComparer<T>? comparer)
+        {
+#if CORECLR
+            return Array.SequenceEqualSoa(first, firstStart, second, secondStart, length, comparer);
+#else
+            throw new PlatformNotSupportedException();
+#endif
+        }
+
         internal bool TryGetSoaSelectorColumn<TResult>(T[] rows, Func<T, TResult> selector,
                                                       int start, out ReadOnlySpan<TResult> column)
         {

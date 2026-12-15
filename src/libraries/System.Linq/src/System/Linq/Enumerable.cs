@@ -67,5 +67,15 @@ namespace System.Linq
 
             return result;
         }
+
+        private static class SoaSpanAccess<T>
+        {
+            [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "GetSoaRows")]
+            internal static extern T[]? GetRows(ref ReadOnlySpan<T> span, out int start);
+
+            [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SequenceEqualPrepared")]
+            internal static extern bool? SequenceEqualPrepared(ref ReadOnlySpan<T> span, T[] first, int firstStart,
+                T[] second, int secondStart, int length, IEqualityComparer<T>? comparer);
+        }
     }
 }

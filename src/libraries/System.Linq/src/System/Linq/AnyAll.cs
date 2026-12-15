@@ -91,6 +91,17 @@ namespace System.Linq
 
             if (source.TryGetSpan(out ReadOnlySpan<TSource> span))
             {
+                if (SoaSpanAccess<TSource>.GetRows(ref span, out int start) is TSource[] rows)
+                {
+                    int end = start + span.Length;
+                    for (int i = start; i < end; i++)
+                    {
+                        if (!predicate(rows[i]))
+                            return false;
+                    }
+                    return true;
+                }
+
                 foreach (TSource element in span)
                 {
                     if (!predicate(element))
