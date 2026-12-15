@@ -6347,6 +6347,7 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
 GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned flags,
                                     GenTree* array, GenTree* index, GenTree* value, unsigned raw)
 {
+    const bool knownSoa = raw == BAD_VAR_NUM;
     const bool store = value != nullptr;
     unsigned arrayTemp = lvaGrabTemp(true DEBUGARG("SoA array"));
     impStoreToTemp(arrayTemp, array, CHECK_SPILL_ALL);
@@ -6390,11 +6391,31 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
     impStoreToTemp(indexTemp, index, CHECK_SPILL_ALL);
 
     unsigned firstAddressTemp = lvaGrabTemp(true DEBUGARG("SoA checked data address"));
-    GenTree* checkedAddress = gtNewArrayIndexAddr(gtNewLclvNode(arrayTemp, TYP_REF),
-                                                  gtNewLclvNode(indexTemp, indexType), TYP_INT, nullptr);
-    if (raw != BAD_VAR_NUM)
+    unsigned lengthTemp = BAD_VAR_NUM;
+    if (knownSoa)
+    {
+        // Share the length and bounds check across segments. Leave each index * width
+        // as a single term so lowering can use scaled addressing where possible.
+        GenTree* length = gtNewArrLen(TYP_INT, gtNewLclvNode(arrayTemp, TYP_REF), OFFSETOF__CORINFO_Array__length);
+        lengthTemp = lvaGrabTemp(true DEBUGARG("SoA array length"));
+        impStoreToTemp(lengthTemp, length, CHECK_SPILL_ALL);
+        GenTree* limit = gtNewLclvNode(lengthTemp, TYP_INT);
+        if (indexType != TYP_INT)
+            limit = gtNewCastNode(TYP_I_IMPL, limit, true, TYP_I_IMPL);
+        auto* check = new (this, GT_BOUNDS_CHECK) GenTreeBoundsChk(gtNewLclvNode(indexTemp, indexType), limit, SCK_RNGCHK_FAIL);
+        check->gtInxType = TYP_INT;
+        impAppendTree(check, CHECK_SPILL_ALL, impCurStmtDI);
+        GenTree* data = gtNewOperNode(GT_ADD, TYP_BYREF, gtNewLclvNode(arrayTemp, TYP_REF),
+                                      gtNewIconNode(OFFSETOF__CORINFO_Array__data, TYP_I_IMPL));
+        impStoreToTemp(firstAddressTemp, data, CHECK_SPILL_ALL);
+    }
+    else
+    {
+        GenTree* checkedAddress = gtNewArrayIndexAddr(gtNewLclvNode(arrayTemp, TYP_REF),
+                                                      gtNewLclvNode(indexTemp, indexType), TYP_INT, nullptr);
         checkedAddress = impSelectSoaRefAddress(arrayTemp, checkedAddress, raw, 0, true);
-    impStoreToTemp(firstAddressTemp, checkedAddress, CHECK_SPILL_ALL);
+        impStoreToTemp(firstAddressTemp, checkedAddress, CHECK_SPILL_ALL);
+    }
 
     for (unsigned prefix = 0; prefix < rowSize;)
     {
@@ -6410,16 +6431,19 @@ GenTree* Compiler::impSoaArrayAccess(CORINFO_CLASS_HANDLE elementClass, unsigned
         GenTree* address = gtNewLclvNode(firstAddressTemp, TYP_BYREF);
         if (prefix != 0)
         {
-            GenTree* length = gtNewArrLen(TYP_INT, gtNewLclvNode(arrayTemp, TYP_REF), OFFSETOF__CORINFO_Array__length);
+            GenTree* length = knownSoa
+                                  ? static_cast<GenTree*>(gtNewLclvNode(lengthTemp, TYP_INT))
+                                  : gtNewArrLen(TYP_INT, gtNewLclvNode(arrayTemp, TYP_REF), OFFSETOF__CORINFO_Array__length);
             GenTree* nativeLength = gtNewCastNode(TYP_I_IMPL, length, true, TYP_I_IMPL);
             GenTree* offset = gtNewOperNode(GT_MUL, TYP_I_IMPL, nativeLength, gtNewIconNode(prefix, TYP_I_IMPL));
             address = gtNewOperNode(GT_ADD, TYP_BYREF, address, offset);
         }
-        if (width != 4)
+        const unsigned scale = knownSoa ? width : width - 4;
+        if (scale != 0)
         {
-            // The checked address already includes index * 4.
+            // The mixed-layout checked address already includes index * 4.
             GenTree* nativeIndex = impImplicitIorI4Cast(gtNewLclvNode(indexTemp, indexType), TYP_I_IMPL);
-            GenTree* adjustment = gtNewOperNode(GT_MUL, TYP_I_IMPL, nativeIndex, gtNewIconNode(width - 4, TYP_I_IMPL));
+            GenTree* adjustment = gtNewOperNode(GT_MUL, TYP_I_IMPL, nativeIndex, gtNewIconNode(scale, TYP_I_IMPL));
             address = gtNewOperNode(GT_ADD, TYP_BYREF, address, adjustment);
         }
         if ((raw != BAD_VAR_NUM) && (prefix != 0 || width != 4))
