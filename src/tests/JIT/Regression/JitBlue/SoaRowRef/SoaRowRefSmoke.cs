@@ -170,6 +170,7 @@ internal static class SoaRowRefSmoke
         var initial = new Ticket { Id = 2, Date = new DateTime(2025, 1, 13), From = 3, To = 8, Cost = 11, Tax = 0.25m };
         CheckReflectionRowRefs(initial);
         CheckInstanceMemberRefs(initial);
+        CheckInPlaceSort(args.Length == 0);
 #if SOA_MANAGED_CALLI
         CheckManagedFunctionPointers(initial);
 #endif
@@ -2138,6 +2139,83 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket ReturnNullRef(Ticket[] rows) => ref Unsafe.NullRef<Ticket>();
+
+    private static void CheckInPlaceSort(bool expectSoa)
+    {
+        Comparison<Ticket> comparison = static (left, right) => left.Cost.CompareTo(right.Cost);
+        Ticket[] warmup = [new Ticket { Cost = 2 }, new Ticket { Cost = 1 }];
+        Array.Sort(warmup, comparison);
+
+        const int count = 1024;
+        Ticket[] rows = new Ticket[count];
+        for (int i = 0; i < count; i++)
+            rows[i] = MakeSortTicket(i);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Array.Sort(rows, comparison);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (expectSoa && allocated >= count)
+            throw new Exception("SoA sort allocated storage proportional to the number of rows");
+        CheckSortedTickets(rows, 0, count);
+
+        var comparer = System.Collections.Generic.Comparer<Ticket>.Create(comparison);
+        string[] items = new string[count];
+        string[] labels = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+        for (int i = 0; i < count; i++)
+        {
+            rows[i] = MakeSortTicket(i);
+            items[i] = labels[i % labels.Length];
+        }
+        Array.Sort(rows, items, 1, count - 2, comparer);
+        CheckSortedTickets(rows, 1, count - 2);
+        if (rows[0].Id != 0 || rows[^1].Id != count - 1)
+            throw new Exception("SoA subrange sort modified elements outside its range");
+        for (int i = 0; i < count; i++)
+            if (!ReferenceEquals(items[i], labels[rows[i].Id % labels.Length]))
+                throw new Exception("SoA sort moved a key separately from its payload");
+
+        if (expectSoa)
+        {
+            Array.Sort(rows, rows, comparer);
+            CheckSortedTickets(rows, 0, count);
+
+            int comparisons = 0;
+            try
+            {
+                Array.Sort(rows, (left, right) => ++comparisons == 40
+                    ? throw new FormatException()
+                    : comparison(right, left));
+                throw new Exception("SoA sort swallowed the comparer exception");
+            }
+            catch (InvalidOperationException e) when (e.InnerException is FormatException)
+            {
+                CheckTicketPermutation(rows, 0, count);
+            }
+        }
+    }
+
+    private static Ticket MakeSortTicket(int index) =>
+        new Ticket { Id = index, Cost = (index * 37) % 29, From = index + 10, To = -index, Tax = index / 10m };
+
+    private static void CheckSortedTickets(Ticket[] rows, int index, int length)
+    {
+        CheckTicketPermutation(rows, index, length);
+        for (int i = index + 1; i < index + length; i++)
+            if (rows[i - 1].Cost > rows[i].Cost)
+                throw new Exception("SoA sort produced unordered keys");
+    }
+
+    private static void CheckTicketPermutation(Ticket[] rows, int index, int length)
+    {
+        bool[] seen = new bool[rows.Length];
+        for (int i = index; i < index + length; i++)
+        {
+            Ticket row = rows[i];
+            if (row.Id < index || row.Id >= index + length || seen[row.Id] || !Matches(row, MakeSortTicket((int)row.Id)))
+                throw new Exception("SoA sort lost or split a row");
+            seen[row.Id] = true;
+        }
+    }
 
     private static bool Matches(Ticket actual, Ticket expected) =>
         actual.Id == expected.Id && actual.Date == expected.Date && actual.From == expected.From &&

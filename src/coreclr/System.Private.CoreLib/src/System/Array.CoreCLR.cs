@@ -18,35 +18,65 @@ namespace System
         internal static unsafe bool HasSoaLayout(Array array) =>
             RuntimeHelpers.GetMethodTable(array)->IsSoaPrototypeArray;
 
-        internal static void SortSoa<T>(T[] array, int index, int length, Comparison<T> comparison)
+        internal static void SortSoa<T>(T[] array, int index, int length, Comparison<T> comparison) =>
+            HeapSortSoa<T, object>(array, null, index, length, comparison);
+
+        private static void SortSoa<TKey, TValue>(TKey[] keys, TValue[] items, int index, int length, IComparer<TKey>? comparer) =>
+            HeapSortSoa(keys, ReferenceEquals(keys, items) ? null : items, index, length,
+                (comparer ?? Comparer<TKey>.Default).Compare);
+
+        private static void HeapSortSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
         {
-            if (length < 2)
-                return;
+            // Indexed loads and stores gather and scatter rows through the JIT.
+            // Each swap keeps the key and its payload together before comparing again.
+            try
+            {
+                for (int root = (length >> 1) - 1; root >= 0; root--)
+                    DownHeapSoa(keys, items, index, root, length, comparison);
 
-            // The wrapper array stores each logical row contiguously for the existing sort helper.
-            var rows = new ValueTuple<T>[length];
-            for (int i = 0; i < length; i++)
-                rows[i].Item1 = array[index + i];
-
-            ArraySortHelper<ValueTuple<T>>.Sort(rows, (left, right) => comparison(left.Item1, right.Item1));
-
-            for (int i = 0; i < length; i++)
-                array[index + i] = rows[i].Item1;
+                for (int end = length - 1; end > 0; end--)
+                {
+                    SwapSoa(keys, items, index, index + end);
+                    DownHeapSoa(keys, items, index, 0, end, comparison);
+                }
+            }
+            catch (IndexOutOfRangeException)
+            {
+                ThrowHelper.ThrowArgumentException_BadComparer(comparison);
+            }
+            catch (Exception e)
+            {
+                ThrowHelper.ThrowInvalidOperationException(ExceptionResource.InvalidOperation_IComparerFailed, e);
+            }
         }
 
-        private static void SortSoa<TKey, TValue>(TKey[] keys, TValue[] items, int index, int length, IComparer<TKey>? comparer)
+        private static void DownHeapSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int root, int length, Comparison<TKey> comparison)
         {
-            comparer ??= Comparer<TKey>.Default;
-            var rows = new (TKey Key, TValue Item)[length];
-            for (int i = 0; i < length; i++)
-                rows[i] = (keys[index + i], items[index + i]);
-
-            ArraySortHelper<(TKey Key, TValue Item)>.Sort(rows, (left, right) => comparer.Compare(left.Key, right.Key));
-
-            for (int i = 0; i < length; i++)
+            while (root < (length >> 1))
             {
-                keys[index + i] = rows[i].Key;
-                items[index + i] = rows[i].Item;
+                int child = root * 2 + 1;
+                if (child + 1 < length && comparison(keys[index + child], keys[index + child + 1]) < 0)
+                    child++;
+
+                if (comparison(keys[index + root], keys[index + child]) >= 0)
+                    break;
+
+                SwapSoa(keys, items, index + root, index + child);
+                root = child;
+            }
+        }
+
+        private static void SwapSoa<TKey, TValue>(TKey[] keys, TValue[]? items, int left, int right)
+        {
+            TKey key = keys[left];
+            keys[left] = keys[right];
+            keys[right] = key;
+            if (items != null)
+            {
+                TValue item = items[left];
+                items[left] = items[right];
+                items[right] = item;
             }
         }
 
