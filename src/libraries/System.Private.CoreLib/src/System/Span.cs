@@ -35,19 +35,42 @@ namespace System
         private readonly int _length;
 
 #if CORECLR
-        internal readonly T[]? _soaArray;
-        internal readonly int _soaStart;
+#if TARGET_64BIT
+        // The last four bytes were padding. A nonzero value identifies an array anchor
+        // in _reference and encodes the starting row as offset + 1.
+        private readonly int _soaStartPlusOne;
 
-        internal bool IsSoa => _soaArray != null;
+        internal bool IsSoa => Array.MayHaveSoaLayout<T>() && _soaStartPlusOne != 0;
+        internal int _soaStart => _soaStartPlusOne - 1;
+        internal T[]? _soaArray =>
+            IsSoa ? Unsafe.As<T[]>(Array.GetSoaSpanArray(ref Unsafe.As<T, byte>(ref _reference))) : null;
+#else
+        internal bool IsSoa => false;
+        internal int _soaStart => -1;
+        internal T[]? _soaArray => null;
+#endif
 
         private Span(T[] array, int start, int length, bool soa)
         {
             Debug.Assert(soa);
-            _reference = ref Unsafe.NullRef<T>();
-            _soaArray = array;
-            _soaStart = start;
+#if TARGET_64BIT
+            _reference = ref Unsafe.As<byte, T>(ref array.GetRawData());
+            _soaStartPlusOne = start + 1;
+            _length = length;
+#else
+            throw new PlatformNotSupportedException();
+#endif
+        }
+
+#if TARGET_64BIT
+        private Span(ref T anchor, int startPlusOne, int length, bool soa)
+        {
+            Debug.Assert(soa && startPlusOne > 0);
+            _reference = ref anchor;
+            _soaStartPlusOne = startPlusOne;
             _length = length;
         }
+#endif
 #else
         internal bool IsSoa => false;
 #endif
@@ -186,8 +209,8 @@ namespace System
                 if ((uint)index >= (uint)_length)
                     ThrowHelper.ThrowIndexOutOfRangeException();
 #if CORECLR
-                if (_soaArray != null)
-                    return ref _soaArray[_soaStart + index];
+                if (_soaArray is T[] array)
+                    return ref array[_soaStart + index];
 #endif
                 return ref Unsafe.Add(ref _reference, (nint)(uint)index /* force zero-extension */);
             }
@@ -437,9 +460,9 @@ namespace System
         {
             if (left._length != right._length)
                 return false;
-#if CORECLR
-            if (left.IsSoa || right.IsSoa)
-                return ReferenceEquals(left._soaArray, right._soaArray) && left._soaStart == right._soaStart;
+#if CORECLR && TARGET_64BIT
+            if (left._soaStartPlusOne != right._soaStartPlusOne && Array.MayHaveSoaLayout<T>())
+                return false;
 #endif
             return Unsafe.AreSame(ref left._reference, ref right._reference);
         }
@@ -448,8 +471,8 @@ namespace System
         /// Defines an implicit conversion of a <see cref="Span{T}"/> to a <see cref="ReadOnlySpan{T}"/>
         /// </summary>
         public static implicit operator ReadOnlySpan<T>(Span<T> span) =>
-#if CORECLR
-            span._soaArray != null ? new ReadOnlySpan<T>(span._soaArray, span._soaStart, span._length, soa: true) :
+#if CORECLR && TARGET_64BIT
+            span.IsSoa ? new ReadOnlySpan<T>(ref span._reference, span._soaStartPlusOne, span._length, soa: true) :
 #endif
             new ReadOnlySpan<T>(ref span._reference, span._length);
 
@@ -479,9 +502,9 @@ namespace System
             if ((uint)start > (uint)_length)
                 ThrowHelper.ThrowArgumentOutOfRangeException();
 
-#if CORECLR
-            if (_soaArray != null)
-                return new Span<T>(_soaArray, _soaStart + start, _length - start, soa: true);
+#if CORECLR && TARGET_64BIT
+            if (IsSoa)
+                return new Span<T>(ref _reference, _soaStartPlusOne + start, _length - start, soa: true);
 #endif
             return new Span<T>(ref Unsafe.Add(ref _reference, (nint)(uint)start /* force zero-extension */), _length - start);
         }
@@ -500,9 +523,9 @@ namespace System
             if ((uint)start > (uint)_length || (uint)length > (uint)(_length - start))
                 ThrowHelper.ThrowArgumentOutOfRangeException();
 
-#if CORECLR
-            if (_soaArray != null)
-                return new Span<T>(_soaArray, _soaStart + start, length, soa: true);
+#if CORECLR && TARGET_64BIT
+            if (IsSoa)
+                return new Span<T>(ref _reference, _soaStartPlusOne + start, length, soa: true);
 #endif
             return new Span<T>(ref Unsafe.Add(ref _reference, (nint)(uint)start /* force zero-extension */), length);
         }

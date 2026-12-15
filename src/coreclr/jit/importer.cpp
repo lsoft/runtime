@@ -7366,7 +7366,7 @@ bool Compiler::impImportSoaSpan(CORINFO_CLASS_HANDLE spanClass, CORINFO_SIG_INFO
     if ((numArgs != 1 && numArgs != 2) || impStackHeight() < numArgs ||
         impStackTop(numArgs - 1).seTypeInfo.GetSoaRefOperand() == nullptr ||
         strip(info.compCompHnd->getArgType(&signature, signature.args, nullptr)) != CORINFO_TYPE_BYREF ||
-        !isSpanClass(spanClass) || info.compCompHnd->getClassNumInstanceFields(spanClass) != 4)
+        !isSpanClass(spanClass) || info.compCompHnd->getClassNumInstanceFields(spanClass) != 3)
     {
         return false;
     }
@@ -7377,17 +7377,29 @@ bool Compiler::impImportSoaSpan(CORINFO_CLASS_HANDLE spanClass, CORINFO_SIG_INFO
 
     unsigned span = lvaGrabTemp(true DEBUGARG("span from SoA row"));
     lvaSetStruct(span, spanClass, false);
-    GenTree* reference = row->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF) : gtNewLclvNode(row->raw, TYP_BYREF);
     GenTree* array = gtNewLclvNode(row->array, TYP_REF);
+    GenTree* reference = gtNewOperNode(GT_ADD, TYP_BYREF, array, gtNewIconNode(SIZEOF__CORINFO_Object, TYP_I_IMPL));
     GenTree* start = gtNewCastNode(TYP_INT, gtNewLclvNode(row->index, TYP_I_IMPL), false, TYP_INT);
+    start = gtNewOperNode(GT_ADD, TYP_INT, start, gtNewIconNode(1));
+    if (row->raw != BAD_VAR_NUM)
+    {
+        GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(row->array, TYP_REF), gtNewNull());
+        GenTree* raw = gtNewLclvNode(row->raw, TYP_BYREF);
+        GenTreeQmark* selectReference = gtNewQmarkNode(TYP_BYREF, isLogical, gtNewColonNode(TYP_BYREF, reference, raw));
+        GenTreeQmark* selectStart =
+            gtNewQmarkNode(TYP_INT, gtCloneExpr(isLogical), gtNewColonNode(TYP_INT, start, gtNewIconNode(0)));
+        selectReference->SetEarlyExpandableQmark();
+        selectStart->SetEarlyExpandableQmark();
+        optMethodFlags |= OMF_HAS_EARLY_QMARKS;
+        reference = selectReference;
+        start = selectStart;
+    }
 
     impAppendTree(gtNewStoreLclFldNode(span, TYP_BYREF, getSpanFieldOffset(spanClass, 0), reference),
                   CHECK_SPILL_ALL, impCurStmtDI);
     impAppendTree(gtNewStoreLclFldNode(span, TYP_INT, getSpanFieldOffset(spanClass, 1), length),
                   CHECK_SPILL_ALL, impCurStmtDI);
-    impAppendTree(gtNewStoreLclFldNode(span, TYP_REF, getSpanFieldOffset(spanClass, 2), array),
-                  CHECK_SPILL_ALL, impCurStmtDI);
-    impAppendTree(gtNewStoreLclFldNode(span, TYP_INT, getSpanFieldOffset(spanClass, 3), start),
+    impAppendTree(gtNewStoreLclFldNode(span, TYP_INT, getSpanFieldOffset(spanClass, 2), start),
                   CHECK_SPILL_ALL, impCurStmtDI);
     impPushOnStack(impCreateLocalNode(span DEBUGARG(0)), makeTypeInfo(CORINFO_TYPE_VALUECLASS, spanClass));
     return true;

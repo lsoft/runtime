@@ -54,7 +54,7 @@ Unsafe.AreSame compares array identity and row index for split rows and actual b
 
 ## Standard spans over SoA arrays
 
-On the CoreCLR SoA path, `Span<T>` and `ReadOnlySpan<T>` store the managed owner, start row and length. The indexer uses the row-reference bridge, including non-inlined calls. The ordinary path retains its byref and uses the standard indexer intrinsic. Length and reference offsets come from metadata because the GC layout can move them when the backing owner is present. CoreCLR span instances have a new layout, so use CoreLib and native binaries from the same build.
+On x64, `Span<T>` and `ReadOnlySpan<T>` both remain 16 bytes. A SoA span stores a managed interior reference immediately after the array method table, its length, and start row plus one in the former padding. An ordinary indexer keeps its intrinsic fast path. For non-SoA element types the JIT folds the layout predicate and keeps the same promotion threshold for incoming spans. The SoA indexer recovers the array from the fixed anchor in a cooperative runtime call without searching the heap. Slicing and the read-only conversion keep the anchor. Use matching CoreLib, VM and JIT binaries. Previously compiled code may ignore the former padding when copying a by-value span.
 
 The tests cover array and managed-row-ref constructors, nested slices, read-only conversion, ref enumeration, writes through a row reference across compacting GC, overlapping copies in an array, copies between the array and stack, fill, clear, read-only memory and memory views, single and paired sorts, searching and replacement. The tests exercise AoS fallback using the same caller code.
 

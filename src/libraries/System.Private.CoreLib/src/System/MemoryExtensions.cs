@@ -4424,8 +4424,8 @@ namespace System
             if (span.IsSoa || other.IsSoa)
             {
                 int offset = other._soaStart - span._soaStart;
-                if (!span.IsEmpty && !other.IsEmpty && ReferenceEquals(span._soaArray, other._soaArray) &&
-                    offset < span.Length && offset > -other.Length)
+                if (!span.IsEmpty && !other.IsEmpty && span.IsSoa && other.IsSoa &&
+                    Unsafe.AreSame(ref span._reference, ref other._reference) && offset < span.Length && offset > -other.Length)
                 {
                     elementOffset = offset;
                     return true;
@@ -4732,7 +4732,8 @@ namespace System
             if (keys.Length > 1)
             {
 #if CORECLR
-                if (keys.IsSoa && ReferenceEquals(keys._soaArray, items._soaArray) && keys._soaStart == items._soaStart)
+                if (keys.IsSoa && items.IsSoa && Unsafe.AreSame(ref Unsafe.As<TKey, byte>(ref keys._reference),
+                    ref Unsafe.As<TValue, byte>(ref items._reference)) && keys._soaStart == items._soaStart)
                 {
                     keys.Sort(comparer);
                     return;
@@ -4774,7 +4775,8 @@ namespace System
             if (keys.Length > 1)
             {
 #if CORECLR
-                if (keys.IsSoa && ReferenceEquals(keys._soaArray, items._soaArray) && keys._soaStart == items._soaStart)
+                if (keys.IsSoa && items.IsSoa && Unsafe.AreSame(ref Unsafe.As<TKey, byte>(ref keys._reference),
+                    ref Unsafe.As<TValue, byte>(ref items._reference)) && keys._soaStart == items._soaStart)
                 {
                     keys.Sort(comparison);
                     return;

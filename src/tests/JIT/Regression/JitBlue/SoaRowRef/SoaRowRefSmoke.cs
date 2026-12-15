@@ -2150,8 +2150,26 @@ internal static class SoaRowRefSmoke
         row.Tax += 1m;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Span<Ticket> MakeOnlyArrayView()
+    {
+        Ticket[] rows = new Ticket[4];
+        rows[2] = MakeSortTicket(2);
+        return rows.AsSpan(1, 3).Slice(1, 1);
+    }
+
     private static void CheckCoreLibSpan(bool expectSoa)
     {
+        if (IntPtr.Size == 8 &&
+            (Unsafe.SizeOf<Span<int>>() != 16 || Unsafe.SizeOf<ReadOnlySpan<int>>() != 16 ||
+             Unsafe.SizeOf<Span<Ticket>>() != 16 || Unsafe.SizeOf<ReadOnlySpan<Ticket>>() != 16))
+            throw new Exception("Array-backed spans changed the x64 Span ABI size");
+
+        Span<Ticket> onlyView = MakeOnlyArrayView();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (!Matches(onlyView[0], MakeSortTicket(2)))
+            throw new Exception("A span did not keep its backing array alive across compaction");
+
         Ticket[] rows = new Ticket[8];
         for (int i = 0; i < rows.Length; i++)
             rows[i] = MakeSortTicket(i);

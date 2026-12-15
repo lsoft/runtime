@@ -18,6 +18,16 @@ namespace System
         internal static unsafe bool HasSoaLayout(Array array) =>
             RuntimeHelpers.GetMethodTable(array)->IsSoaPrototypeArray;
 
+        [Intrinsic]
+        internal static bool MayHaveSoaLayout<T>() => typeof(T).IsValueType;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool HasSoaLayout<T>(T[] array) => MayHaveSoaLayout<T>() && HasSoaLayout((Array)array);
+
+        // The anchor is a managed byref at the first byte after the method table.
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        internal static extern Array GetSoaSpanArray(ref byte anchor);
+
         internal static void SortSoa<T>(T[] array, int index, int length, Comparison<T> comparison) =>
             SortSoaCore<T, object>(array, null, index, length, comparison);
 

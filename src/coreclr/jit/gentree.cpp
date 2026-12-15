@@ -22273,22 +22273,19 @@ bool Compiler::gtIsSpanLength(GenTree* tree)
     if (tree->OperIs(GT_LCL_FLD))
     {
         GenTreeLclFld* const lclFld = tree->AsLclFld();
-        LclVarDsc* const span = lvaGetDesc(lclFld);
-        return span->IsSpan() &&
-               lclFld->GetLclOffs() == getSpanFieldOffset(span->GetLayout()->GetClassHandle(), 1);
+        return lvaGetDesc(lclFld)->IsSpan() && (lclFld->GetLclOffs() == OFFSETOF__CORINFO_Span__length);
     }
 
     if (tree->OperIs(GT_IND))
     {
         GenTree* const addr = tree->AsIndir()->Addr();
 
-        if (addr->OperIs(GT_ADD) && addr->gtGetOp1()->OperIs(GT_LCL_VAR))
+        if (addr->OperIs(GT_ADD) && addr->gtGetOp1()->OperIs(GT_LCL_VAR) &&
+            addr->gtGetOp2()->IsIntegralConst(OFFSETOF__CORINFO_Span__length))
         {
             GenTreeLclVar* const lclVar = addr->gtGetOp1()->AsLclVar();
 
-            LclVarDsc* const span = lvaGetDesc(lclVar->GetLclNum());
-            if (span->IsSpan() &&
-                addr->gtGetOp2()->IsIntegralConst(getSpanFieldOffset(span->GetLayout()->GetClassHandle(), 1)))
+            if (lvaGetDesc(lclVar->GetLclNum())->IsSpan())
             {
                 assert(lvaIsImplicitByRefLocal(lclVar->GetLclNum()));
                 return true;

@@ -3679,6 +3679,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             case NI_System_Runtime_CompilerServices_RuntimeHelpers_IsReferenceOrContainsReferences:
 
             // Lightweight intrinsics
+            case NI_System_Array_MayHaveSoaLayout:
             case NI_System_String_get_Chars:
             case NI_System_String_get_Length:
             case NI_System_Span_get_Item:
@@ -5285,6 +5286,18 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             case NI_System_Math_ReciprocalSqrtEstimate:
             {
                 retNode = impEstimateIntrinsic(method, sig, callJitType, ni);
+                break;
+            }
+
+            case NI_System_Array_MayHaveSoaLayout:
+            {
+                assert(sig->sigInst.methInstCount == 1 && sig->numArgs == 0);
+                if (!IsAot())
+                {
+                    CORINFO_CLASS_HANDLE element = sig->sigInst.methInst[0];
+                    retNode = gtNewIconNode(
+                        (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) != 0);
+                }
                 break;
             }
 
@@ -11834,6 +11847,10 @@ NamedIntrinsic Compiler::lookupNamedIntrinsic(CORINFO_METHOD_HANDLE method)
                         if (strcmp(methodName, "Clone") == 0)
                         {
                             result = NI_System_Array_Clone;
+                        }
+                        else if (strcmp(methodName, "MayHaveSoaLayout") == 0)
+                        {
+                            result = NI_System_Array_MayHaveSoaLayout;
                         }
                         else if (strcmp(methodName, "GetLength") == 0)
                         {
