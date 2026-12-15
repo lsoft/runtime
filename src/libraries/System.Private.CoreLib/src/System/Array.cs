@@ -540,6 +540,15 @@ namespace System
             if (reliable)
                 throw new ArrayTypeMismatchException(SR.ArrayTypeMismatch_ConstrainedCopy);
 
+#if CORECLR
+            if (sourceType->IsSoaPrototypeArray && assignType == ArrayAssignType.BoxValueClassOrPrimitive)
+            {
+                if (length != 0)
+                    CopySoaBoxedRows(sourceArray, sourceIndex, destinationArray, destinationIndex, length, sourceArray.ElementMethodTable);
+                return;
+            }
+#endif
+
             // Rare
             CopySlow(sourceArray, sourceIndex, destinationArray, destinationIndex, length, assignType);
         }
@@ -657,18 +666,9 @@ namespace System
             Debug.Assert(pSrcMT->IsValueType);
             Debug.Assert(!destinationArray.ElementMethodTable->IsValueType);
 
-            ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destinationArray)), destinationIndex);
-
-#if CORECLR
-            if (pSrcArrayMT->IsSoaPrototypeArray)
-            {
-                for (int i = 0; i < length; i++)
-                    Unsafe.Add(ref destData, i) = sourceArray.InternalGetValue(sourceIndex + i);
-                return;
-            }
-#endif
             nuint srcSize = pSrcArrayMT->ComponentSize;
             ref byte srcData = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(sourceArray), (nuint)sourceIndex * srcSize);
+            ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destinationArray)), destinationIndex);
 
             for (int i = 0; i < length; i++)
             {

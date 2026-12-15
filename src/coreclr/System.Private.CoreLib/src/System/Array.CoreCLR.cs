@@ -548,6 +548,48 @@ namespace System
             } while (Unsafe.IsAddressLessThan(ref first, ref last));
         }
 
+        private static unsafe void CopySoaBoxedRows(Array source, int sourceIndex, Array destination,
+                                                    int destinationIndex, int length, MethodTable* elementType)
+        {
+            // SoA layouts have no GC references and cannot be nullable. Gather directly
+            // into each box before making it visible in the destination.
+            Debug.Assert(!elementType->IsNullable && !elementType->ContainsGCPointers);
+            Debug.Assert(RuntimeHelpers.GetMethodTable(source)->ComponentSize == elementType->GetNumInstanceFieldBytes());
+            SoaPrototypeSegment[] segments = source.GetSoaPrototypeFieldLayout().Segments;
+            ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destination)), destinationIndex);
+            for (int i = 0; i < length; i++)
+            {
+                object boxed = RuntimeTypeHandle.AllocNoChecks(elementType);
+                foreach (var segment in segments)
+                {
+                    ref byte data = ref GetSoaPrototypeSegment(source, segment, sourceIndex + i);
+                    ref byte field = ref Unsafe.Add(ref boxed.GetRawData(), segment.Offset);
+
+                    // The newly allocated box is disjoint from the source.
+                    switch (segment.Width)
+                    {
+                        case 4:
+                            Unsafe.WriteUnaligned(ref field, Unsafe.ReadUnaligned<uint>(ref data));
+                            break;
+                        case 8:
+                            Unsafe.WriteUnaligned(ref field, Unsafe.ReadUnaligned<ulong>(ref data));
+                            break;
+                        case 16:
+                            Unsafe.WriteUnaligned(ref field, Unsafe.ReadUnaligned<Vector128<byte>>(ref data));
+                            break;
+                        case 32:
+                            Unsafe.WriteUnaligned(ref field, Unsafe.ReadUnaligned<Vector256<byte>>(ref data));
+                            break;
+                        default:
+                            SpanHelpers.Memmove(ref field, ref data, segment.Width);
+                            break;
+                    }
+                }
+                Unsafe.Add(ref destData, i) = boxed;
+            }
+            GC.KeepAlive(source);
+        }
+
         private static unsafe void CopyBetweenSoaAndOrdinary(Array soa, int soaIndex, Array ordinary, int ordinaryIndex, int length, bool store)
         {
             SoaPrototypeSegment[] segments = soa.GetSoaPrototypeFieldLayout().Segments;
