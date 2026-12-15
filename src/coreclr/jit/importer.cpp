@@ -6931,7 +6931,8 @@ void Compiler::impPushSoaCallArguments(GenTreeCall* call, const SoaArgumentSlot*
     }
 }
 
-bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, bool arrayGetter)
+bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, bool arrayGetter,
+                                         CORINFO_RESOLVED_TOKEN* constraint)
 {
     if ((!arrayGetter && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0) ||
         (end - callCode < 1 + sizeof(mdToken)) ||
@@ -6946,7 +6947,8 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
 
     CORINFO_RESOLVED_TOKEN token;
     impResolveToken(callCode + 1, &token, CORINFO_TOKENKIND_Method);
-    if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_SOA_ROW_REF_ENTRY) == 0)
+    if (constraint == nullptr &&
+        (info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_SOA_ROW_REF_ENTRY) == 0)
         return false;
     // Reflection checks the returned byref for null and then boxes its value.
     // The generated invocation stub passes ordinary byrefs to boxed arguments.
@@ -6966,7 +6968,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     const unsigned flags = CORINFO_CALLINFO_SECURITYCHECKS | CORINFO_CALLINFO_SOA_ROW_REF |
                            (boxesRefResult ? CORINFO_CALLINFO_SOA_ARGUMENT_LIST : 0) |
                            (*callCode == CEE_CALLVIRT ? CORINFO_CALLINFO_CALLVIRT : 0);
-    eeGetCallInfo(&token, nullptr, static_cast<CORINFO_CALLINFO_FLAGS>(flags), &bridge);
+    eeGetCallInfo(&token, constraint, static_cast<CORINFO_CALLINFO_FLAGS>(flags), &bridge);
     if ((bridge.sig.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) == 0 ||
         (bridge.kind != CORINFO_CALL && bridge.kind != CORINFO_VIRTUALCALL_LDVIRTFTN) ||
         bridge.accessAllowed != CORINFO_ACCESS_ALLOWED)
@@ -7763,6 +7765,37 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                         {
                             candidate = impSoaResultElement(sig);
                             allowsMixedResult = candidate != nullptr;
+                        }
+                    }
+                }
+                if (hasByrefLocals && candidate == nullptr && (opcode == CEE_CALL || opcode == CEE_CALLVIRT))
+                {
+                    unsigned followingSize = 0;
+                    const unsigned dest = GetSoaRefLocalStore(code + size, end, &followingSize);
+                    if (dest < localCount && lvaGetDesc(info.compArgsCount + dest)->TypeIs(TYP_BYREF) &&
+                        !lvaGetDesc(info.compArgsCount + dest)->lvPinned)
+                    {
+                        CORINFO_RESOLVED_TOKEN token;
+                        impResolveToken(code, &token, CORINFO_TOKENKIND_Method);
+                        if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_SOA_ROW_REF_ENTRY) != 0)
+                        {
+                            CORINFO_SIG_INFO source;
+                            info.compCompHnd->getMethodSig(token.hMethod, &source);
+                            if (CORINFO_CLASS_HANDLE element = impSoaResultElement(source))
+                            {
+                                CORINFO_CALL_INFO bridge;
+                                const unsigned flags = CORINFO_CALLINFO_SECURITYCHECKS | CORINFO_CALLINFO_SOA_ROW_REF |
+                                                       (opcode == CEE_CALLVIRT ? CORINFO_CALLINFO_CALLVIRT : 0);
+                                eeGetCallInfo(&token, nullptr, static_cast<CORINFO_CALLINFO_FLAGS>(flags), &bridge);
+                                // A getter with no row input adds only the two result slots.
+                                if ((bridge.sig.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) != 0 &&
+                                    bridge.accessAllowed == CORINFO_ACCESS_ALLOWED &&
+                                    bridge.sig.numArgs == source.numArgs + (source.hasThis() ? 3u : 2u))
+                                {
+                                    candidate = element;
+                                    allowsMixedResult = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -12031,6 +12064,10 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
             case CEE_CALLVIRT:
             case CEE_CALL:
                 if (opcode != CEE_CALLI && prefixFlags == 0 && impConsumeSoaRefCall(codeAddr - 1, codeEndp))
+                    break;
+                if (opcode == CEE_CALLVIRT && prefixFlags == PREFIX_CONSTRAINED &&
+                    (info.compCompHnd->getClassAttribs(constrainedResolvedToken.hClass) & CORINFO_FLG_SOA_PROTOTYPE) != 0 &&
+                    impConsumeSoaArgumentList(codeAddr - 1, codeEndp, false, &constrainedResolvedToken))
                     break;
 
                 if (codeAddr == soaRefSetterToken)

@@ -5007,7 +5007,8 @@ static bool IsSoaStructArgument(TypeHandle argument)
 
 static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
 {
-    if (sig.NumFixedArgs() > 2 || IsSoaRefGetter(method) || !GetSoaValueReceiver(method).IsNull())
+    if (sig.NumFixedArgs() > 2 || IsSoaRefGetter(method) ||
+        (!method->IsStatic() && method->GetMethodTable()->IsValueType()))
         return true;
     if (sig.NumFixedArgs() == 0)
         return false;
@@ -5082,8 +5083,7 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         (!exactSharedEntry &&
          (method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg())) ||
         method->IsSynchronized() || method->IsClassConstructor() ||
-        (!method->IsStatic() && ((method->GetMethodTable()->IsValueType() && valueReceiver.IsNull()) ||
-                                (!dispatchDeclaration && method->GetMethodTable()->IsInterface()))) ||
+        (!method->IsStatic() && !dispatchDeclaration && method->GetMethodTable()->IsInterface()) ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
 
@@ -5223,7 +5223,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     const TypeHandle valueReceiver = GetSoaValueReceiver(original);
-    const bool hasReceiver = !original->IsStatic() && valueReceiver.IsNull() && !IsSoaRefDelegateDeclaration(original);
+    const bool valueInstance = !original->IsStatic() && original->GetMethodTable()->IsValueType();
+    const bool hasReceiver = !original->IsStatic() && !valueInstance && !IsSoaRefDelegateDeclaration(original);
     const bool trailingReceiver = hasReceiver && delegateReceiver;
     TypeHandle extraArg;
     bool boundValue = false;
@@ -5246,8 +5247,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     if (generalArgs)
     {
         MetaSig count(original);
-        slotCount = count.NumFixedArgs() + hasReceiver + delegateReceiver + (returnsRef ? 2 : 0) +
-                    (valueReceiver.IsNull() ? 0 : 3);
+        slotCount = count.NumFixedArgs() + hasReceiver + valueInstance + delegateReceiver + (returnsRef ? 2 : 0) +
+                    (valueReceiver.IsNull() ? 0 : 2);
         while (count.NextArg() != ELEMENT_TYPE_END)
             if (!GetSoaArgumentElement(count.GetLastTypeHandleThrowing()).IsNull())
                 slotCount += 2;
@@ -5291,6 +5292,12 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         };
         if (!valueReceiver.IsNull())
             appendRow(valueReceiver);
+        else if (valueInstance)
+        {
+            sig.AppendElementType(ELEMENT_TYPE_BYREF);
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(TypeHandle(original->GetMethodTable()).AsPtr());
+        }
         while (sourceSig.NextArg() != ELEMENT_TYPE_END)
         {
             TypeHandle arg = sourceSig.GetLastTypeHandleThrowing();

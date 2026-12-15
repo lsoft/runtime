@@ -5903,7 +5903,8 @@ private:
     void impEmitResolvedSoaList(const CORINFO_SIG_INFO& sig, const SoaArgumentSlot* slots, GenTree* method, unsigned lookupKind);
     bool impConsumeSoaCalli(mdToken token);
     bool impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary, CORINFO_RESOLVED_TOKEN* token);
-    bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end, bool arrayGetter = false);
+    bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end, bool arrayGetter = false,
+                                   CORINFO_RESOLVED_TOKEN* constraint = nullptr);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);

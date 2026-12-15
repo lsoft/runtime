@@ -8,7 +8,12 @@ namespace SoaPrototype
 
 }
 
-internal struct Ticket
+internal interface IFareRow
+{
+    Ticket AddFare(long amount);
+}
+
+internal struct Ticket : IFareRow
 {
     public long Id;
     public DateTime Date;
@@ -2040,6 +2045,44 @@ internal static class SoaRowRefSmoke
         GetGlobalRow().Cost++;
         if (rows[0].Cost != initial.Cost + 9)
             throw new Exception("Getter without an array parameter lost its row alias");
+        Ticket after = AddConstrainedFare(ref rows[0]);
+        if (rows[0].Cost != initial.Cost + 12 || rows[0].Id != initial.Id + 2 || !Matches(after, rows[0]))
+            throw new Exception("Constrained interface call lost its struct receiver");
+        CheckRefEnumeration(initial);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Ticket AddConstrainedFare<T>(ref T row) where T : struct, IFareRow => row.AddFare(3);
+
+    private struct TicketEnumerator(Ticket[] rows)
+    {
+        private int index = -1;
+
+        public bool MoveNext() => ++index < rows.Length;
+
+        public ref Ticket Current
+        {
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            get => ref rows[index];
+        }
+    }
+
+    private sealed class EnumerableTickets(Ticket[] rows)
+    {
+        public TicketEnumerator GetEnumerator() => new(rows);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckRefEnumeration(Ticket initial)
+    {
+        Ticket[] rows = [initial, initial];
+        foreach (ref Ticket row in new EnumerableTickets(rows))
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            row.Cost++;
+        }
+        if (rows[0].Cost != initial.Cost + 1 || rows[1].Cost != initial.Cost + 1)
+            throw new Exception("The struct enumerator did not return live row refs");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
