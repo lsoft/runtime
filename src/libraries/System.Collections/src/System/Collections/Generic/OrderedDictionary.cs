@@ -1421,7 +1421,7 @@ namespace System.Collections.Generic
             }
         }
 
-        /// <summary>Represents a key/value pair in the dictionary.</summary>
+        /// <summary>Stores a key and its hash-chain metadata.</summary>
         private struct Entry
         {
             /// <summary>The index of the next entry in the chain, or -1 if this is the last entry in the chain.</summary>
@@ -1430,7 +1430,6 @@ namespace System.Collections.Generic
             public uint HashCode;
             /// <summary>The key.</summary>
             public TKey Key;
-            /// <summary>The value associated with <see cref="Key"/>.</summary>
         }
 
         /// <summary>Enumerates the elements of a <see cref="OrderedDictionary{TKey, TValue}"/>.</summary>
