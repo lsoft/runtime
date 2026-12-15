@@ -6802,7 +6802,7 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
         return false;
 
     CORINFO_CALL_INFO ordinary{};
-    const bool useOrdinary = (row != nullptr) && (row->raw != BAD_VAR_NUM) &&
+    const bool useOrdinary = !hasSecondRef && (row != nullptr) && (row->raw != BAD_VAR_NUM) &&
                              impGetMixedSoaOrdinaryCall(callCode, bridge, &ordinary);
     if (returnsRef)
     {
@@ -6818,7 +6818,9 @@ bool Compiler::impConsumeSoaRefCall(const BYTE* callCode, const BYTE* end)
     {
         CORINFO_CALL_INFO mixedBridge;
         CORINFO_CLASS_HANDLE mixedElement;
-        if (impGetSoaRefBridge(callCode, end, &mixedElement, &mixedBridge, false, true) && (mixedElement == element))
+        const bool mixedResult = (bridge.sig.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0;
+        if (impGetSoaRefBridge(callCode, end, &mixedElement, &mixedBridge, mixedResult, true) &&
+            (mixedElement == element))
         {
             bridge = mixedBridge;
             mixedArgs = true;
@@ -6938,6 +6940,17 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
         return nullptr;
 
     SoaRefLocal* refs = hasByrefLocals ? new (this, CMK_ImpStack) SoaRefLocal[localCount] : nullptr;
+    CORINFO_CLASS_HANDLE bridgeElement = nullptr;
+    const unsigned bridgeRowArg = (info.compFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0 ? 1 : 0;
+    const unsigned bridgeFlags = info.compMethodInfo->args.flags;
+    if (hasByrefLocals && (info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0)
+    {
+        CORINFO_SIG_INFO& sig = info.compMethodInfo->args;
+        CORINFO_ARG_LIST_HANDLE arg = bridgeRowArg != 0 ? info.compCompHnd->getArgNext(sig.args) : sig.args;
+        CORINFO_CLASS_HANDLE array = info.compCompHnd->getArgClass(&sig, arg);
+        if (array != nullptr)
+            info.compCompHnd->getChildType(array, &bridgeElement);
+    }
     struct Dependency
     {
         unsigned source;
@@ -6978,7 +6991,10 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                 {
                     refs[local].elementClass = candidate;
                     if (candidateSource == BAD_VAR_NUM)
+                    {
                         refs[local].hasCapture = true;
+                        refs[local].hasOrdinaryStore |= allowsMixedResult;
+                    }
                     else
                         dependencies = new (this, CMK_ImpStack) Dependency{candidateSource, local, allowsMixedResult, dependencies};
                 }
@@ -7016,6 +7032,13 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
             }
             else
             {
+                if ((bridgeElement != nullptr) && (currentLoad.size != 0) && currentLoad.parameter &&
+                    ((currentLoad.number == bridgeRowArg) ||
+                     ((bridgeFlags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0 && currentLoad.number == bridgeRowArg + 1)))
+                {
+                    candidate = bridgeElement;
+                    allowsMixedResult = (bridgeFlags & CORINFO_SIGFLAG_SOA_MIXED_ARGS) != 0;
+                }
                 if ((opcode == CEE_LDELEMA) && !readonlyPrefix)
                 {
                     unsigned followingSize = 0;

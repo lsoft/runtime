@@ -5035,7 +5035,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     bool returnsRef;
     TypeHandle element = GetSoaRefEntryElement(original, &returnsRef, dispatchDeclaration);
     if (element.IsNull() || (mixedResult && (!returnsRef || !original->IsStatic() || dispatchDeclaration)) ||
-        (mixedArgs && (returnsRef || !original->IsStatic() || dispatchDeclaration)))
+        (mixedArgs && (!original->IsStatic() || dispatchDeclaration)))
         return nullptr;
 
     LoaderAllocator* allocator = original->GetLoaderAllocator();
@@ -7918,9 +7918,10 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         const unsigned expected = 2 + !source->IsStatic() + ((args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0) +
                                   ((args.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0) +
                                   2 * ((args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0);
-        if (args.numArgs == expected + 1 && (args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0)
+        const unsigned extraSlots = args.numArgs - expected;
+        if ((extraSlots & 1) != 0 && (args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0)
             args.flags |= CORINFO_SIGFLAG_SOA_MIXED_RESULT;
-        if (args.numArgs == expected + 2 && (args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0)
+        if ((extraSlots & 2) != 0 && (args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0)
             args.flags |= CORINFO_SIGFLAG_SOA_MIXED_ARGS;
     }
 

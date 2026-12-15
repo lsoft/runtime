@@ -405,6 +405,50 @@ internal static class SoaRowRefSmoke
                 return 57;
         }
 #endif
+        foreach (bool leftArray in new[] { false, true })
+        {
+            foreach (bool rightArray in new[] { false, true })
+            {
+                foreach (bool chooseLeft in new[] { false, true })
+                {
+                    Ticket firstCandidate = initial;
+                    Ticket secondCandidate = replacement;
+                    secondCandidate.Cost = firstCandidate.Cost + (chooseLeft ? 1 : -1);
+                    Ticket secondOriginal = secondCandidate;
+                    Ticket[] a = [firstCandidate];
+                    Ticket[] b = [secondCandidate];
+                    var aHolder = new TicketHolder { Value = firstCandidate };
+                    var bHolder = new TicketHolder { Value = secondCandidate };
+                    try
+                    {
+                        if (ChangeSelectedRow(a, aHolder, leftArray, b, bHolder, rightArray) != (chooseLeft ? firstCandidate.Id : secondCandidate.Id))
+                            return 69;
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        return 71;
+                    }
+                    catch (InvalidProgramException)
+                    {
+                        return 72;
+                    }
+                    if (chooseLeft)
+                        firstCandidate.Cost += 100;
+                    else
+                        secondCandidate.Cost += 100;
+                    if (!Matches(a[0], leftArray ? firstCandidate : initial) ||
+                        !Matches(aHolder.Value, leftArray ? initial : firstCandidate) ||
+                        !Matches(b[0], rightArray ? secondCandidate : secondOriginal) ||
+                        !Matches(bHolder.Value, rightArray ? secondOriginal : secondCandidate))
+                        return 70;
+                }
+            }
+        }
+        Ticket[] pureLeft = [initial];
+        Ticket[] pureRight = [replacement];
+        ChangeSelectedArrayRow(pureLeft, pureRight);
+        if (pureLeft[0].Cost != initial.Cost + 100 || !Matches(pureRight[0], replacement))
+            return 73;
 
         foreach (bool selectArray in new[] { false, true })
         {
@@ -1272,6 +1316,35 @@ internal static class SoaRowRefSmoke
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         b = snapshot;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket SelectRow(ref Ticket a, ref Ticket b)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (a.Cost < b.Cost)
+            return ref a;
+        return ref b;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ChangeSelectedRow(Ticket[] a, TicketHolder aHolder, bool leftArray,
+                                          Ticket[] b, TicketHolder bHolder, bool rightArray)
+    {
+        ref Ticket left = ref aHolder.Value;
+        if (leftArray)
+            left = ref a[0];
+        ref Ticket right = ref bHolder.Value;
+        if (rightArray)
+            right = ref b[0];
+        ref Ticket selected = ref SelectRow(ref left, ref right);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        selected.Cost += 100;
+        return selected.Id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ChangeSelectedArrayRow(Ticket[] a, Ticket[] b) =>
+        SelectRow(ref a[0], ref b[0]).Cost += 100;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CallWithMixedRefs(Ticket[] rows, TicketHolder holder, bool reverse, int index)
