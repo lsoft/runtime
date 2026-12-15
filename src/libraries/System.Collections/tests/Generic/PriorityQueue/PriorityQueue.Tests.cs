@@ -22,7 +22,7 @@ namespace System.Collections.Tests
                 VerifyPriorityColumn(static i => i);
                 VerifyPriorityColumn(static i => (long)i << 34);
                 VerifyPriorityColumnTransitions();
-                var floating = new PriorityQueue<double, int>(1024);
+                var floating = new PriorityQueue<double, int>(2048);
                 for (int i = 0; i < 64; i++)
                     floating.Enqueue(i + 1, i);
                 double nan = BitConverter.Int64BitsToDouble(0x7FF8_0000_0000_0042);
@@ -62,7 +62,7 @@ namespace System.Collections.Tests
 
             queue.Clear();
             queue.EnqueueRange(items);
-            queue.EnsureCapacity(1024);
+            queue.EnsureCapacity(2048);
             Assert.True(queue.Remove(new ColumnItem(3), out ColumnItem removed, out TPriority priority));
             Assert.Equal(new ColumnItem(3), removed);
             Assert.Equal(createPriority(1), priority);
@@ -84,7 +84,7 @@ namespace System.Collections.Tests
 
         private static void VerifyPriorityColumnTransitions()
         {
-            const int Threshold = 1024;
+            const int Threshold = 2048;
             bool splitSupported = Vector128.IsHardwareAccelerated;
             var queue = new PriorityQueue<ThresholdItem, int>(Threshold - 1);
             Assert.False(UsesPriorityColumn(queue));

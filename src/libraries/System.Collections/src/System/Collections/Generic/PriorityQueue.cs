@@ -53,7 +53,7 @@ namespace System.Collections.Generic
         /// </summary>
         private const int Log2Arity = 2;
 
-        private const int PriorityColumnMinCapacity = 1024;
+        private const int PriorityColumnMinCapacity = 2048;
 
 #if DEBUG
         static PriorityQueue()
