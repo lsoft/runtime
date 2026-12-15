@@ -20,6 +20,20 @@ namespace System.Collections.Tests
                 AppContext.SetSwitch(SwitchName, true);
                 VerifyPriorityColumn(static i => i);
                 VerifyPriorityColumn(static i => (long)i << 34);
+                var floating = new PriorityQueue<double, int>();
+                for (int i = 0; i < 64; i++)
+                    floating.Enqueue(i + 1, i);
+                double nan = BitConverter.Int64BitsToDouble(0x7FF8_0000_0000_0042);
+                floating.Enqueue(nan, 64);
+                floating.Enqueue(-0.0, 65);
+
+                Assert.True(floating.Remove(double.NaN, out double removedNaN, out int nanPriority));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(nan), BitConverter.DoubleToInt64Bits(removedNaN));
+                Assert.Equal(64, nanPriority);
+                Assert.True(floating.Remove(+0.0, out double removedZero, out int zeroPriority));
+                Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(removedZero));
+                Assert.Equal(65, zeroPriority);
+                Assert.False(floating.Remove(-1.0, out _, out _));
             }
             finally
             {

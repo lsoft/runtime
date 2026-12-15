@@ -953,34 +953,80 @@ namespace System.Collections.Generic
         private int FindIndex(TElement element, IEqualityComparer<TElement>? equalityComparer)
         {
             equalityComparer ??= EqualityComparer<TElement>.Default;
-            NodeStorage nodes = _nodes;
-            if (nodes.Elements is TElement[] elements && equalityComparer == EqualityComparer<TElement>.Default &&
-                (typeof(TElement) == typeof(int) || typeof(TElement) == typeof(long)))
-            {
-                return Array.IndexOf(elements, element, 0, _size);
-            }
+            return _nodes.Rows is { } rows
+                ? FindIndexInRows(rows.AsSpan(0, _size), element, equalityComparer)
+                : FindIndexInColumn(_nodes.Elements!, _size, element, equalityComparer);
+        }
 
-            // Currently the JIT doesn't optimize direct EqualityComparer<T>.Default.Equals
-            // calls for reference types, so we want to cache the comparer instance instead.
-            // TODO https://github.com/dotnet/runtime/issues/10050: Update if this changes in the future.
+        private static int FindIndexInRows(ReadOnlySpan<(TElement Element, TPriority Priority)> rows, TElement element,
+                                           IEqualityComparer<TElement> equalityComparer)
+        {
+            // Keep the row loop independent of the column layout. The span supplies
+            // a loop bound that also proves each indexed access is in range.
             if (typeof(TElement).IsValueType && equalityComparer == EqualityComparer<TElement>.Default)
             {
-                for (int i = 0; i < _size; i++)
+                for (int i = 0; i < rows.Length; i++)
                 {
-                    if (EqualityComparer<TElement>.Default.Equals(element, nodes.ElementAt(i)))
-                    {
+                    if (EqualityComparer<TElement>.Default.Equals(element, rows[i].Element))
                         return i;
-                    }
                 }
             }
             else
             {
-                for (int i = 0; i < _size; i++)
+                for (int i = 0; i < rows.Length; i++)
                 {
-                    if (equalityComparer.Equals(element, nodes.ElementAt(i)))
-                    {
+                    if (equalityComparer.Equals(element, rows[i].Element))
                         return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static int FindIndexInColumn(TElement[] elements, int count, TElement element,
+                                             IEqualityComparer<TElement> equalityComparer)
+        {
+            if (typeof(TElement).IsValueType && equalityComparer == EqualityComparer<TElement>.Default)
+            {
+                if (typeof(TElement) == typeof(int) || typeof(TElement) == typeof(long))
+                    return Array.IndexOf(elements, element, 0, count);
+
+                ReadOnlySpan<TElement> values = elements.AsSpan(0, count);
+                int index = 0;
+                if (Vector.IsHardwareAccelerated && (typeof(TElement) == typeof(float) || typeof(TElement) == typeof(double)))
+                {
+                    bool searchNaN = typeof(TElement) == typeof(float)
+                        ? float.IsNaN(Unsafe.As<TElement, float>(ref element))
+                        : double.IsNaN(Unsafe.As<TElement, double>(ref element));
+
+                    Vector<TElement> needle = new Vector<TElement>(element);
+                    int width = Vector<TElement>.Count;
+                    for (; index <= values.Length - width; index += width)
+                    {
+                        Vector<TElement> block = new Vector<TElement>(values.Slice(index));
+                        // NaN matches every NaN under the default equality comparer.
+                        Vector<TElement> equal = Vector.Equals(block, searchNaN ? block : needle);
+                        bool hasMatch = typeof(TElement) == typeof(float)
+                            ? Vector.AsVectorInt32(equal) != (searchNaN ? Vector<int>.AllBitsSet : Vector<int>.Zero)
+                            : Vector.AsVectorInt64(equal) != (searchNaN ? Vector<long>.AllBitsSet : Vector<long>.Zero);
+                        if (hasMatch)
+                            break;
                     }
+                }
+
+                for (; index < values.Length; index++)
+                {
+                    if (EqualityComparer<TElement>.Default.Equals(element, values[index]))
+                        return index;
+                }
+            }
+            else
+            {
+                ReadOnlySpan<TElement> values = elements.AsSpan(0, count);
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if (equalityComparer.Equals(element, values[i]))
+                        return i;
                 }
             }
 
@@ -1071,9 +1117,6 @@ namespace System.Collections.Generic
                         (Elements![index], Priorities![index]) = value;
                 }
             }
-
-            public readonly TElement ElementAt(int index) =>
-                _rows is { } rows ? rows[index].Element : Elements![index];
 
             public void Resize(int capacity)
             {
