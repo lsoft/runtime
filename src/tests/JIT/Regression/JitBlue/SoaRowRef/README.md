@@ -87,6 +87,15 @@ Compile `SoaRowRefSmoke.cs` as a standalone executable with the SDK C# compiler 
 
 `Count`, `Any`, `All`, `First`, and `FirstOrDefault` recognize ordered greater-than comparisons against a literal `int`, `long`, `float`, or `double` in predicates over spans of at least 256 elements. Numeric arrays and lists scan the span directly. SoA arrays and lists can scan the marked field's column without gathering complete rows. Predicates that capture a variable or have unsupported IL use the ordinary delegate path.
 
+## Library column experiments
+
+These paths use library-level columns and standard SIMD primitives. They are independent of `DOTNET_ExperimentalSoa`.
+
+- `XPathDocument` builds a byte column of node kinds lazily on immutable pages. Long following-axis searches use SIMD span search. Nearby matches use a short scalar probe. The first scan that builds the column pays for the allocation and conversion.
+- `OrderedDictionary<TKey, TValue>` stores values in a separate array in insertion order. `ContainsValue` searches `int`, `long`, `float`, and `double` values with SIMD when available. Insertions, removals, and capacity changes keep the key and value arrays aligned.
+- `Dictionary<TKey, TValue>` can use a numeric value column and an occupancy bitmap. Set `System.Collections.ExperimentalDictionaryValueColumn` through `AppContext` before creating the dictionaries. The unused `Entry.value` slots remain allocated in this experiment. The authoritative values live in the column so ref APIs and mutation observe the same storage.
+- `PriorityQueue<TElement, TPriority>` can use separate element and priority arrays with the default comparer for `int` and `long` priorities. Set `System.Collections.ExperimentalPriorityQueueColumns` through `AppContext` before first using the corresponding queue type. Sift-down uses SIMD on full groups of four children. Default-comparer `Remove` can also search numeric element columns with SIMD.
+
 Compile `SoaLinq.cs` separately with `/optimize+ /nostdlib+` and references from the experimental Core_Root to `System.Private.CoreLib.dll`, `System.Runtime.dll`, `System.Console.dll`, `System.Collections.dll` and `System.Linq.dll`. Run it through that Core_Root's `corerun.exe` with `DOTNET_ReadyToRun=0`. Set `DOTNET_ExperimentalSoa=1` and run without arguments to check the split layouts. With `DOTNET_ExperimentalSoa=0`, pass `expect-aos` to check fallback behavior. Repeat with tiered compilation enabled and disabled.
 
 Pass `bench [rows] [samples] [operation-filter]` with SoA enabled to measure arrays and lists containing identical 48-byte rows with zero through three marked columns. The defaults are 262,144 rows and five samples. Set `DOTNET_TieredCompilation=0` for a comparison at a fixed JIT tier. The runner prepares inputs before timing, warms each operation, rotates the layout order and prints median milliseconds. Timings include any allocations made by the queries, and there is no explicit cache eviction. Use the same rows and sample count when comparing results.
