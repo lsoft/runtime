@@ -691,7 +691,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             {
                 actual.NextArg();
                 if (actual.GetLastTypeHandleThrowing() != TypeHandle(g_pObjectClass) ||
-                    declaration.NumFixedArgs() != 1)
+                    declaration.NumFixedArgs() == 2)
                     COMPlusThrow(kPlatformNotSupportedException);
             }
             while (actual.NextArg() != ELEMENT_TYPE_END)
@@ -705,7 +705,11 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
                 (individualDelegate ? delegatePairLookup : MetaSig(declaredBridge).NumFixedArgs() >= 6);
             const bool mixedResult = delegatePair && declaration.GetRetTypeHandleThrowing().IsByRef();
             GCX_PREEMP();
-            target = GetOrCreateSoaRefBridge(target, false, mixedResult, delegatePair, isStatic || openInstance);
+            // A general closed static target already has its bound object as the first
+            // physical argument. A short target places it in the delegate receiver slot.
+            const bool shortBoundStatic = boundStatic && declaration.NumFixedArgs() == 1;
+            const bool extraReceiver = (isStatic && !boundStatic) || openInstance || shortBoundStatic;
+            target = GetOrCreateSoaRefBridge(target, false, mixedResult, delegatePair, extraReceiver, shortBoundStatic);
             if (target == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);
             target->PrepareForUseAsACallTargetOfANativeImage();

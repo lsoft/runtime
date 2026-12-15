@@ -5173,7 +5173,7 @@ MethodDesc* GetSoaRefStubSource(MethodDesc* method)
 }
 
 MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclaration, bool mixedResult, bool mixedArgs,
-                                  bool delegateReceiver)
+                                  bool delegateReceiver, bool boundStatic)
 {
     STANDARD_VM_CONTRACT;
     bool returnsRef;
@@ -5197,7 +5197,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     CacheKey key{};
     key.m_cbSizeOfBlob = sizeof(key);
     key.tag = static_cast<UINT_PTR>(0x534F415F524F5750ull | (mixedResult ? 1 : 0) |
-                                   (mixedArgs ? 2 : 0) | (delegateReceiver ? 4 : 0));
+                                   (mixedArgs ? 2 : 0) | (delegateReceiver ? 4 : 0) | (boundStatic ? 8 : 0));
     key.original = original;
     ILStubHashBlob* blob = reinterpret_cast<ILStubHashBlob*>(&key);
     if (MethodDesc* found = cache->LookupStubMethodDesc(blob))
@@ -5214,7 +5214,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         TypeHandle firstArg = sourceSig.GetLastTypeHandleThrowing();
         sourceSig.NextArg();
         extraArg = firstArg.IsByRef() ? sourceSig.GetLastTypeHandleThrowing() : firstArg;
-        boundValue = delegateReceiver && firstArg == TypeHandle(g_pObjectClass);
+        boundValue = boundStatic;
     }
     const bool hasSecondRef = !extraArg.IsNull() && extraArg.IsByRef();
     if (mixedArgs && !hasSecondRef)
@@ -8174,11 +8174,12 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
             const bool dummyReceiver = physical.GetLastTypeHandleThrowing() == TypeHandle(g_pObjectClass);
             if (dummyReceiver)
                 args.callConv = static_cast<CorInfoCallConv>(args.callConv | CORINFO_CALLCONV_SOA_DELEGATE_RECEIVER);
-            const bool boundValue = dummyReceiver && (args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0;
-            const unsigned expected = 2 + !source->IsStatic() + (dummyReceiver && !boundValue) +
+            unsigned expected = 2 + !source->IsStatic() + dummyReceiver +
                                       ((args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0) +
                                       ((args.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0) +
                                       2 * ((args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0);
+            if (dummyReceiver && (args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0 && args.numArgs < expected)
+                expected--;
             const unsigned extraSlots = args.numArgs - expected;
             if ((extraSlots & 1) != 0 && (args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0)
                 args.flags |= CORINFO_SIGFLAG_SOA_MIXED_RESULT;

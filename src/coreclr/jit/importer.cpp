@@ -7957,7 +7957,6 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
     const unsigned bridgePhysicalRowArg = bridgeHasReceiver || bridgeDummyReceiver ? 1 : 0;
     const bool bridgeValueFirst = isSoaBridge &&
                                   (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0;
-    const bool bridgeBoundValue = bridgeValueFirst && bridgePhysicalRowArg != bridgeRowArg;
     const bool bridgeHasValueArg = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0;
     const bool bridgeHasSecondRef =
         isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0;
@@ -7965,10 +7964,13 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
         isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_MIXED_ARGS) != 0;
     const bool returnsSoaRef = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0;
     const bool returnsMixedRef = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0;
-    const unsigned expectedBridgeArgs =
-        bridgeRowArg + bridgeDummyReceiver + 2 + (bridgeHasValueArg && !bridgeBoundValue) +
+    const unsigned unboundBridgeArgs =
+        bridgeRowArg + bridgeDummyReceiver + 2 + bridgeHasValueArg +
         2 * bridgeHasSecondRef + returnsSoaRef + returnsMixedRef +
         2 * bridgeHasMixedArgs;
+    const bool bridgeBoundValue = bridgeValueFirst && bridgeDummyReceiver &&
+                                  info.compMethodInfo->args.numArgs < unboundBridgeArgs;
+    const unsigned expectedBridgeArgs = unboundBridgeArgs - bridgeBoundValue;
     const unsigned bridgeOutIndex = generalBridge ? info.compMethodInfo->args.numArgs - 2
                                                   : expectedBridgeArgs - 1 - returnsMixedRef;
     if (generalBridge)

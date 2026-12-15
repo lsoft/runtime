@@ -325,6 +325,10 @@ internal static class SoaRowRefSmoke
         if (CallSoaDelegate(closedRows, bound + boundNull, second: true) != replacement.Cost + 126 ||
             closedA.Calls != 3)
             return 86;
+        var openState = (OpenStateMutation)boundMethod.CreateDelegate(typeof(OpenStateMutation));
+        Ticket[] openStateRows = [initial];
+        if (CallOpenState(openState, new FinalRowRefReceiver(0), openStateRows) != initial.Cost + 3)
+            throw new Exception("Open static delegate lost its explicit state argument");
         var openMethod = typeof(FinalRowRefReceiver).GetMethod(nameof(FinalRowRefReceiver.Update))!;
         var openInstance = (OpenMutation)openMethod.CreateDelegate(typeof(OpenMutation));
         if (CallOpenInstance(openInstance, closedA, closedRows) != initial.Cost + 17 ||
@@ -642,10 +646,17 @@ internal static class SoaRowRefSmoke
                                          useLeftArray, useRightArray);
                 CallDelegateArgumentList(delegateReceiver.Select, delegateListRows, delegateSmall, delegateListHolder,
                                          useLeftArray, useRightArray);
-                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 10 : 0) ||
-                    delegateListHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 10) ||
-                    delegateSmall[0].Cost != 30 + (useRightArray ? 2 : 0) ||
-                    delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 2))
+                var boundListMethod = typeof(SoaRowRefSmoke).GetMethod(nameof(SelectBoundDelegateArgument))!;
+                var boundList = (ListMutation)Delegate.CreateDelegate(typeof(ListMutation), (object)5, boundListMethod);
+                var nullList = (ListMutation)Delegate.CreateDelegate(typeof(ListMutation), null, boundListMethod);
+                CallDelegateArgumentList(boundList, delegateListRows, delegateSmall, delegateListHolder,
+                                         useLeftArray, useRightArray);
+                CallDelegateArgumentList(nullList, delegateListRows, delegateSmall, delegateListHolder,
+                                         useLeftArray, useRightArray);
+                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 21 : 0) ||
+                    delegateListHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 21) ||
+                    delegateSmall[0].Cost != 30 + (useRightArray ? 4 : 0) ||
+                    delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 4))
                     throw new Exception("Three-argument delegate lost a selected alias");
             }
         }
@@ -1334,6 +1345,7 @@ internal static class SoaRowRefSmoke
 
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
     private delegate ref Ticket OpenMutation(FinalRowRefReceiver receiver, ref Ticket row);
+    private delegate ref Ticket OpenStateMutation(object state, ref Ticket row);
     private delegate void VoidMutation(ref Ticket row);
     private delegate Ticket SnapshotMutation(ref Ticket row);
     private delegate ref Ticket PairMutation(ref Ticket left, ref SmallTicket right);
@@ -1488,6 +1500,10 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallOpenInstance(OpenMutation callback, FinalRowRefReceiver receiver, Ticket[] rows) =>
         callback(receiver, ref rows[0]).Cost;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallOpenState(OpenStateMutation callback, object state, Ticket[] rows) =>
+        callback(state, ref rows[0]).Cost;
 
     private static void IncrementThroughDelegate(ref Ticket row) => row.Cost++;
 
@@ -1979,6 +1995,13 @@ internal static class SoaRowRefSmoke
     }
 
     private delegate ref SmallTicket ListMutation(ref Ticket row, long delta, ref SmallTicket small);
+
+    public static ref SmallTicket SelectBoundDelegateArgument(object state, ref Ticket row, long delta, ref SmallTicket small)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += delta + (state is int value ? value : 0);
+        return ref small;
+    }
 
     private sealed class GeneralDelegateReceiver(long value)
     {
