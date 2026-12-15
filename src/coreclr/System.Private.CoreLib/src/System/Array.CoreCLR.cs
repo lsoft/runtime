@@ -556,13 +556,22 @@ namespace System
             Debug.Assert(!elementType->IsNullable && !elementType->ContainsGCPointers);
             Debug.Assert(RuntimeHelpers.GetMethodTable(source)->ComponentSize == elementType->GetNumInstanceFieldBytes());
             SoaPrototypeSegment[] segments = source.GetSoaPrototypeFieldLayout().Segments;
+            Span<nuint> positions = stackalloc nuint[segments.Length];
+            nuint sourceLength = source.NativeLength;
+            for (int s = 0; s < segments.Length; s++)
+                positions[s] = sourceLength * segments[s].Offset + (nuint)(uint)sourceIndex * segments[s].Width;
+            ref nuint firstPosition = ref MemoryMarshal.GetReference(positions);
+            ref byte sourceData = ref Unsafe.As<RawArrayData>(source).Data;
             ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destination)), destinationIndex);
             for (int i = 0; i < length; i++)
             {
                 object boxed = RuntimeTypeHandle.AllocNoChecks(elementType);
-                foreach (var segment in segments)
+                for (int s = 0; s < segments.Length; s++)
                 {
-                    ref byte data = ref GetSoaPrototypeSegment(source, segment, sourceIndex + i);
+                    SoaPrototypeSegment segment = segments[s];
+                    ref nuint position = ref Unsafe.Add(ref firstPosition, s);
+                    ref byte data = ref Unsafe.AddByteOffset(ref sourceData, position);
+                    position += segment.Width;
                     ref byte field = ref Unsafe.Add(ref boxed.GetRawData(), segment.Offset);
 
                     // The newly allocated box is disjoint from the source.

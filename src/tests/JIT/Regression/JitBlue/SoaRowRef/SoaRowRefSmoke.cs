@@ -2481,6 +2481,24 @@ internal static class SoaRowRefSmoke
         ((ICollection)list).CopyTo(boxed, 1);
         if (!Matches((Ticket)boxed[1], first) || !Matches((Ticket)boxed[2], second))
             throw new Exception("ICollection.CopyTo did not box the list's rows");
+        var interfaceDestination = new IFareRow[3];
+        ((ICollection)list).CopyTo(interfaceDestination, 1);
+        if (interfaceDestination[0] != null || !Matches((Ticket)interfaceDestination[1], first) ||
+            !Matches((Ticket)interfaceDestination[2], second))
+            throw new Exception("ICollection.CopyTo did not box the list's rows into an interface array");
+
+        object[] tooShort = ["unchanged"];
+        try
+        {
+            ((ICollection)list).CopyTo(tooShort, 0);
+            throw new Exception("ICollection.CopyTo accepted an insufficient destination");
+        }
+        catch (ArgumentException)
+        {
+            if ((string)tooShort[0] != "unchanged")
+                throw new Exception("ICollection.CopyTo modified an insufficient destination");
+        }
+
         list.InsertRange(1, list);
         list.RemoveRange(0, 1);
         list.TrimExcess();
