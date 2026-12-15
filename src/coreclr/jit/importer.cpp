@@ -6903,6 +6903,41 @@ unsigned Compiler::impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot*
     return logicalCount;
 }
 
+void Compiler::impPushSoaCallArguments(GenTreeCall* call, const SoaArgumentSlot* slots, unsigned count)
+{
+    for (unsigned i = count; i > 0; i--)
+    {
+        const StackEntry entry = impPopStack();
+        const SoaArgumentSlot& slot = slots[i - 1];
+        if (slot.element == nullptr)
+        {
+            if (varTypeIsStruct(slot.ordinaryType))
+            {
+                GenTree* value = impNormStructVal(entry.val, CHECK_SPILL_ALL);
+                call->gtArgs.PushFront(this, NewCallArg::Struct(value, value->TypeGet(),
+                                                             typGetObjLayout(slot.structClass)));
+            }
+            else
+            {
+                GenTree* value = impImplicitR4orR8Cast(entry.val, slot.ordinaryType);
+                value = impImplicitIorI4Cast(value, slot.ordinaryType);
+                call->gtArgs.PushFront(this, NewCallArg::Primitive(value, slot.ordinaryType));
+            }
+            continue;
+        }
+        const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand();
+        GenTree* raw = row == nullptr ? entry.val :
+                       row->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF) : gtNewLclvNode(row->raw, TYP_BYREF);
+        GenTree* index = row == nullptr || row->index == BAD_VAR_NUM ? gtNewZeroConNode(TYP_I_IMPL) :
+                                                                     gtNewLclvNode(row->index, TYP_I_IMPL);
+        GenTree* array = row == nullptr || row->array == BAD_VAR_NUM ? static_cast<GenTree*>(gtNewNull()) :
+                                                                    gtNewLclvNode(row->array, TYP_REF);
+        call->gtArgs.PushFront(this, NewCallArg::Primitive(raw));
+        call->gtArgs.PushFront(this, NewCallArg::Primitive(index));
+        call->gtArgs.PushFront(this, NewCallArg::Primitive(array));
+    }
+}
+
 bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, bool arrayGetter)
 {
     if ((!arrayGetter && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0) ||
@@ -6993,37 +7028,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
             impAppendTree(gtNewNullCheck(gtCloneExpr(receiver)), CHECK_SPILL_NONE, impCurStmtDI);
         call = gtNewCallNode(CT_USER_FUNC, bridge.hMethod, retType, impCurStmtDI);
     }
-    for (unsigned i = count; i > 0; i--)
-    {
-        const StackEntry entry = impPopStack();
-        const SoaArgumentSlot& slot = slots[i - 1];
-        if (slot.element == nullptr)
-        {
-            if (varTypeIsStruct(slot.ordinaryType))
-            {
-                GenTree* value = impNormStructVal(entry.val, CHECK_SPILL_ALL);
-                call->gtArgs.PushFront(this, NewCallArg::Struct(value, value->TypeGet(),
-                                                             typGetObjLayout(slot.structClass)));
-            }
-            else
-            {
-                GenTree* value = impImplicitR4orR8Cast(entry.val, slot.ordinaryType);
-                value = impImplicitIorI4Cast(value, slot.ordinaryType);
-                call->gtArgs.PushFront(this, NewCallArg::Primitive(value, slot.ordinaryType));
-            }
-            continue;
-        }
-        const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand();
-        GenTree* raw = row == nullptr ? entry.val :
-                       row->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF) : gtNewLclvNode(row->raw, TYP_BYREF);
-        GenTree* index = row == nullptr || row->index == BAD_VAR_NUM ? gtNewZeroConNode(TYP_I_IMPL) :
-                                                                     gtNewLclvNode(row->index, TYP_I_IMPL);
-        GenTree* array = row == nullptr || row->array == BAD_VAR_NUM ? static_cast<GenTree*>(gtNewNull()) :
-                                                                    gtNewLclvNode(row->array, TYP_REF);
-        call->gtArgs.PushFront(this, NewCallArg::Primitive(raw));
-        call->gtArgs.PushFront(this, NewCallArg::Primitive(index));
-        call->gtArgs.PushFront(this, NewCallArg::Primitive(array));
-    }
+    impPushSoaCallArguments(call, slots, count);
     if (hasReceiver)
     {
         impPopStack(1);
@@ -7047,13 +7052,69 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     return true;
 }
 
+bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary, CORINFO_RESOLVED_TOKEN* token)
+{
+    CORINFO_SIG_INFO sig = ordinary.sig;
+    const unsigned count = sig.numArgs;
+    if (impStackHeight() < count || sig.retType == CORINFO_TYPE_BYREF ||
+        (sig.callConv & CORINFO_CALLCONV_MASK) != CORINFO_CALLCONV_DEFAULT)
+        return false;
+
+    auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[count];
+    CORINFO_ARG_LIST_HANDLE arg = sig.args;
+    bool hasRow = false;
+    for (unsigned i = 0; i < count; i++, arg = info.compCompHnd->getArgNext(arg))
+    {
+        CORINFO_CLASS_HANDLE structClass = nullptr;
+        CORINFO_CLASS_HANDLE element = nullptr;
+        const var_types type = JITtype2varType(strip(info.compCompHnd->getArgType(&sig, arg, &structClass)));
+        if (type == TYP_BYREF)
+        {
+            CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&sig, arg);
+            if (byref == nullptr || info.compCompHnd->getChildType(byref, &element) != CORINFO_TYPE_VALUECLASS ||
+                (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) == 0)
+                element = nullptr;
+        }
+        const StackEntry& entry = impStackTop(count - 1 - i);
+        if (const SoaRefOperand* row = entry.seTypeInfo.GetSoaRefOperand())
+        {
+            if (row->elementClass != element)
+                return false;
+            hasRow = true;
+        }
+        else if (entry.val->TypeIs(TYP_BYREF) != (type == TYP_BYREF))
+            return false;
+        slots[i] = {i, element, structClass, type};
+    }
+    if (!hasRow)
+        return false;
+
+    bool runtimeLookup;
+    GenTree* method = impTokenToHandle(token, &runtimeLookup);
+    if (!runtimeLookup || method == nullptr)
+        return false;
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Shared SoA argument list"));
+    GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
+        CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewNull(), method,
+        gtNewIconNode(CORINFO_SOA_REF_SHARED_METHOD, TYP_I_IMPL));
+    const unsigned target = lvaGrabTemp(true DEBUGARG("Shared SoA argument list target"));
+    impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
+    const var_types result = JITtype2varType(sig.retType);
+    GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), result, impCurStmtDI);
+    impPushSoaCallArguments(call, slots, count);
+    if (result == TYP_VOID)
+        impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
+    else
+        impPushOnStack(impFixupCallStructReturn(call, sig.retTypeClass), makeTypeInfo(sig.retType, sig.retTypeClass));
+    return true;
+}
+
 bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
 {
     if (compIsForInlining() || impStackHeight() == 0 ||
         (end - callCode < 1 + sizeof(mdToken)) || *callCode != CEE_CALL)
         return false;
-    const SoaRefOperand* row = impStackTop().seTypeInfo.GetSoaRefOperand();
-    if (row == nullptr)
+    if ((optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0)
         return false;
 
     CORINFO_RESOLVED_TOKEN token;
@@ -7062,9 +7123,13 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     eeGetCallInfo(&token, nullptr, CORINFO_CALLINFO_SECURITYCHECKS, &ordinary);
     if ((ordinary.kind != CORINFO_CALL && ordinary.kind != CORINFO_CALL_CODE_POINTER) ||
         ordinary.accessAllowed != CORINFO_ACCESS_ALLOWED || !ordinary.exactContextNeedsRuntimeLookup ||
-        (ordinary.methodFlags & CORINFO_FLG_STATIC) == 0 ||
-        ordinary.sig.numArgs != 1 ||
-        varTypeIsStruct(JITtype2varType(ordinary.sig.retType)))
+        (ordinary.methodFlags & CORINFO_FLG_STATIC) == 0)
+        return false;
+    if (ordinary.sig.numArgs > 2)
+        return impConsumeSharedSoaArgumentList(ordinary, &token);
+
+    const SoaRefOperand* row = impStackTop().seTypeInfo.GetSoaRefOperand();
+    if (row == nullptr || ordinary.sig.numArgs != 1 || varTypeIsStruct(JITtype2varType(ordinary.sig.retType)))
         return false;
     CORINFO_CLASS_HANDLE arg = info.compCompHnd->getArgClass(&ordinary.sig, ordinary.sig.args);
     CORINFO_CLASS_HANDLE element = nullptr;

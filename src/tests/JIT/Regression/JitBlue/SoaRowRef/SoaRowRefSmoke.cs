@@ -540,6 +540,19 @@ internal static class SoaRowRefSmoke
             CallSharedRefResult<object>(sharedGenericRows) != initial.Cost + 29 ||
             sharedGenericRows[0].Cost != initial.Cost + 29)
             return 91;
+        for (int mask = 0; mask < 4; mask++)
+        {
+            Ticket[] sharedListRows = [initial];
+            SmallTicket[] sharedListSmall = [new SmallTicket { Cost = 50 }];
+            var holder = new TicketHolder { Value = initial, Small = new SmallTicket { Cost = 50 } };
+            if (CallSharedList<string>(sharedListRows, sharedListSmall, holder, mask) != initial.Cost + 3 ||
+                CallSharedList<object>(sharedListRows, sharedListSmall, holder, mask) != initial.Cost + 9 ||
+                sharedListRows[0].Cost != initial.Cost + ((mask & 1) != 0 ? 9 : 0) ||
+                holder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 9 : 0) ||
+                sharedListSmall[0].Cost != 50 + ((mask & 2) != 0 ? 14 : 0) ||
+                holder.Small.Cost != 50 + ((mask & 2) == 0 ? 14 : 0))
+                throw new Exception("Shared generic argument list lost an alias");
+        }
         foreach (bool useArray in new[] { false, true })
         {
             Ticket[] mixedGenericRows = [initial];
@@ -1748,6 +1761,26 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallFromSharedGeneric<T>(Ticket[] rows) where T : class =>
         UpdateSharedGeneric<T>(ref rows[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallSharedList<T>(Ticket[] rows, SmallTicket[] small, TicketHolder holder, int mask) where T : class
+    {
+        ref Ticket left = ref holder.Value;
+        if ((mask & 1) != 0)
+            left = ref rows[0];
+        ref SmallTicket right = ref holder.Small;
+        if ((mask & 2) != 0)
+            right = ref small[0];
+        return UpdateSharedList<T>(ref left, 7, ref right);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UpdateSharedList<T>(ref Ticket left, long delta, ref SmallTicket right) where T : class
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        right.Cost += delta;
+        return left.Cost += typeof(T) == typeof(string) ? 3 : 6;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallMixedFromSharedGeneric<T>(Ticket[] rows, TicketHolder holder, bool useArray) where T : class

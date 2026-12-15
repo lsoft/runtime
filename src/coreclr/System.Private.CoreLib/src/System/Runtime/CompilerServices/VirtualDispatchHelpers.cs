@@ -61,6 +61,7 @@ internal static unsafe partial class VirtualDispatchHelpers
     // Keep in sync with CORINFO_SOA_REF_UNCACHED_DELEGATE. A delegate type
     // does not identify its bound target, so this lookup must bypass the cache.
     private const int SoaRowRefUncachedDelegate = 1;
+    private const int SoaRowRefSharedMethod = 2;
     private const int SoaRowRefSharedOrdinaryMethod = 3;
 
     private const int SoaRowRefUncachedDelegatePair = 4;
@@ -174,31 +175,33 @@ internal static unsafe partial class VirtualDispatchHelpers
     }
 
     [DebuggerHidden]
-    private static IntPtr VirtualFunctionPointer(object obj, IntPtr classHandle, IntPtr methodHandle)
+    private static IntPtr VirtualFunctionPointer(object? obj, IntPtr classHandle, IntPtr methodHandle)
     {
-        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod)
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod ||
+            (classHandle == SoaRowRefSharedMethod && obj is null))
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 
-        if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj), classHandle, methodHandle), out IntPtr result))
+        if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj!), classHandle, methodHandle), out IntPtr result))
         {
             return result;
         }
-        return VirtualFunctionPointerSlow(obj, classHandle, methodHandle);
+        return VirtualFunctionPointerSlow(obj!, classHandle, methodHandle);
     }
 
     [DebuggerHidden]
-    private static IntPtr VirtualFunctionPointer_Dynamic(object obj, ref VirtualFunctionPointerArgs virtualFunctionPointerArgs)
+    private static IntPtr VirtualFunctionPointer_Dynamic(object? obj, ref VirtualFunctionPointerArgs virtualFunctionPointerArgs)
     {
         IntPtr classHandle = virtualFunctionPointerArgs.classHnd;
         IntPtr methodHandle = virtualFunctionPointerArgs.methodHnd;
 
-        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod)
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod ||
+            (classHandle == SoaRowRefSharedMethod && obj is null))
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 
-        if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj), classHandle, methodHandle), out IntPtr result))
+        if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj!), classHandle, methodHandle), out IntPtr result))
         {
             return result;
         }
-        return VirtualFunctionPointerSlow(obj, classHandle, methodHandle);
+        return VirtualFunctionPointerSlow(obj!, classHandle, methodHandle);
     }
 }

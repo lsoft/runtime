@@ -563,7 +563,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
     GCPROTECT_BEGIN(objRef);
 
     const UINT_PTR lookupKind = reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr());
-    if (objRef == NULL && lookupKind != CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
+    if (objRef == NULL && lookupKind != CORINFO_SOA_REF_SHARED_ORDINARY_METHOD && lookupKind != CORINFO_SOA_REF_SHARED_METHOD)
         COMPlusThrow(kNullReferenceException);
 
     // This is the static method descriptor describing the call.
@@ -583,6 +583,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
     if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD || lookupKind == CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
     {
         if (pStaticMD == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
+        if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD && objRef == NULL && MetaSig(pStaticMD).NumFixedArgs() < 3)
             COMPlusThrow(kPlatformNotSupportedException);
         GCX_PREEMP();
         MethodDesc* target = lookupKind == CORINFO_SOA_REF_SHARED_METHOD ? GetOrCreateSoaRefBridge(pStaticMD) : pStaticMD;
