@@ -2175,7 +2175,8 @@ void Compiler::StructPromotionHelper::PromoteStructVar(unsigned lclNum)
         fieldVarDsc->lvIsOSRLocal        = varDsc->lvIsOSRLocal;
         fieldVarDsc->lvIsOSRExposedLocal = varDsc->lvIsOSRExposedLocal;
 
-        if (varDsc->IsSpan() && fieldVarDsc->lvFldOffset == OFFSETOF__CORINFO_Span__length)
+        if (varDsc->IsSpan() &&
+            fieldVarDsc->lvFldOffset == m_compiler->getSpanFieldOffset(varDsc->GetLayout()->GetClassHandle(), 1))
         {
             fieldVarDsc->SetIsNeverNegative(true);
         }

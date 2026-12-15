@@ -3253,11 +3253,14 @@ GenTree* Compiler::impCreateSpanIntrinsic(CORINFO_SIG_INFO* sig)
     unsigned             spanTempNum = lvaGrabTemp(true DEBUGARG("ReadOnlySpan<T> for CreateSpan<T>"));
     lvaSetStruct(spanTempNum, spanHnd, false);
 
-    GenTree* dataFieldStore =
-        gtNewStoreLclFldNode(spanTempNum, TYP_BYREF, OFFSETOF__CORINFO_Span__reference, pointerValue);
-    GenTree* lengthFieldStore = gtNewStoreLclFldNode(spanTempNum, TYP_INT, OFFSETOF__CORINFO_Span__length, lengthValue);
+    unsigned refOffset = getSpanFieldOffset(spanHnd, 0);
+    unsigned lenOffset = getSpanFieldOffset(spanHnd, 1);
+    GenTree* dataFieldStore = gtNewStoreLclFldNode(spanTempNum, TYP_BYREF, refOffset, pointerValue);
+    GenTree* lengthFieldStore = gtNewStoreLclFldNode(spanTempNum, TYP_INT, lenOffset, lengthValue);
 
-    // Now append a few statements the initialize the span
+    // The SoA backing fields, when present, must default to an ordinary span.
+    impStoreToTemp(spanTempNum, gtNewIconNode(0, TYP_INT), CHECK_SPILL_NONE);
+    // Initialize the two fields used by the ordinary span representation.
     impAppendTree(lengthFieldStore, CHECK_SPILL_NONE, impCurStmtDI);
     impAppendTree(dataFieldStore, CHECK_SPILL_NONE, impCurStmtDI);
 
@@ -4067,6 +4070,8 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 assert(sig->sigInst.classInstCount == 1);
                 assert(sig->numArgs == 1);
                 CORINFO_CLASS_HANDLE spanElemHnd = sig->sigInst.classInst[0];
+                if ((info.compCompHnd->getClassAttribs(spanElemHnd) & CORINFO_FLG_SOA_PROTOTYPE) != 0)
+                    break;
                 const unsigned       elemSize    = info.compCompHnd->getClassSize(spanElemHnd);
                 assert(elemSize > 0);
 

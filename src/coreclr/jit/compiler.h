@@ -5885,6 +5885,7 @@ private:
                                      GenTree* ordinaryReceiver, GenTree* ordinaryValue,
                                      GenTreeCall* ordinaryEntry = nullptr);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
+    bool impImportSoaSpan(CORINFO_CLASS_HANDLE spanClass, CORINFO_SIG_INFO& signature);
     bool impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end);
     void impAccessSoaRefField(const CORINFO_FIELD_INFO& field, GenTree* object, const StackEntry* value);
     bool impConsumeSharedSoaRefCall(const BYTE* call, const BYTE* end);
@@ -10462,6 +10463,11 @@ private:
                    (strcmp(className, "Span`1") == 0 || strcmp(className, "ReadOnlySpan`1") == 0);
         }
         return false;
+    }
+
+    unsigned getSpanFieldOffset(CORINFO_CLASS_HANDLE spanClass, unsigned fieldIndex)
+    {
+        return info.compCompHnd->getFieldOffset(info.compCompHnd->getFieldInClass(spanClass, fieldIndex));
     }
 
 #ifdef FEATURE_SIMD

@@ -22,7 +22,9 @@ namespace System
     /// </summary>
     [DebuggerTypeProxy(typeof(SpanDebugView<>))]
     [DebuggerDisplay("{ToString(),raw}")]
+#if !CORECLR
     [NonVersionable]
+#endif
     [NativeMarshalling(typeof(SpanMarshaller<,>))]
     [Intrinsic]
     public readonly ref struct Span<T>
@@ -31,6 +33,24 @@ namespace System
         internal readonly ref T _reference;
         /// <summary>The number of elements this Span contains.</summary>
         private readonly int _length;
+
+#if CORECLR
+        internal readonly T[]? _soaArray;
+        internal readonly int _soaStart;
+
+        internal bool IsSoa => _soaArray != null;
+
+        private Span(T[] array, int start, int length, bool soa)
+        {
+            Debug.Assert(soa);
+            _reference = ref Unsafe.NullRef<T>();
+            _soaArray = array;
+            _soaStart = start;
+            _length = length;
+        }
+#else
+        internal bool IsSoa => false;
+#endif
 
         /// <summary>
         /// Creates a new span over the entirety of the target array.
@@ -49,6 +69,13 @@ namespace System
             if (!typeof(T).IsValueType && array.GetType() != typeof(T[]))
                 ThrowHelper.ThrowArrayTypeMismatchException();
 
+#if CORECLR
+            if (Array.HasSoaLayout(array))
+            {
+                this = new Span<T>(array, 0, array.Length, soa: true);
+                return;
+            }
+#endif
             _reference = ref MemoryMarshal.GetArrayDataReference(array);
             _length = array.Length;
         }
@@ -80,6 +107,13 @@ namespace System
             if ((uint)start > (uint)array.Length || (uint)length > (uint)(array.Length - start))
                 ThrowHelper.ThrowArgumentOutOfRangeException();
 
+#if CORECLR
+            if (Array.HasSoaLayout(array))
+            {
+                this = new Span<T>(array, start, length, soa: true);
+                return;
+            }
+#endif
             _reference = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), (nint)(uint)start /* force zero-extension */);
             _length = length;
         }
@@ -141,12 +175,20 @@ namespace System
         public ref T this[int index]
         {
             [Intrinsic]
+#if CORECLR
+            [MethodImpl(MethodImplOptions.NoInlining)]
+#else
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             [NonVersionable]
+#endif
             get
             {
                 if ((uint)index >= (uint)_length)
                     ThrowHelper.ThrowIndexOutOfRangeException();
+#if CORECLR
+                if (_soaArray != null)
+                    return ref _soaArray[_soaStart + index];
+#endif
                 return ref Unsafe.Add(ref _reference, (nint)(uint)index /* force zero-extension */);
             }
         }
@@ -278,7 +320,12 @@ namespace System
         {
             // Ensure that the native code has just one forward branch that is predicted-not-taken.
             ref T ret = ref Unsafe.NullRef<T>();
-            if (_length != 0) ret = ref _reference;
+            if (_length != 0)
+            {
+                if (IsSoa)
+                    throw new PlatformNotSupportedException();
+                ret = ref _reference;
+            }
             return ref ret;
         }
 
@@ -288,6 +335,14 @@ namespace System
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public unsafe void Clear()
         {
+#if CORECLR
+            if (_soaArray is T[] array)
+            {
+                for (int i = 0; i < _length; i++)
+                    array[_soaStart + i] = default!;
+                return;
+            }
+#endif
             if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
             {
                 SpanHelpers.ClearWithReferences(ref Unsafe.As<T, IntPtr>(ref _reference), (uint)_length * (nuint)(sizeof(T) / sizeof(nuint)));
@@ -304,6 +359,14 @@ namespace System
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Fill(T value)
         {
+#if CORECLR
+            if (_soaArray is T[] array)
+            {
+                for (int i = 0; i < _length; i++)
+                    array[_soaStart + i] = value;
+                return;
+            }
+#endif
             SpanHelpers.Fill(ref _reference, (uint)_length, value);
         }
 
@@ -325,6 +388,13 @@ namespace System
 
             if ((uint)_length <= (uint)destination.Length)
             {
+#if CORECLR
+                if (IsSoa || destination.IsSoa)
+                {
+                    ((ReadOnlySpan<T>)this).CopySoa(destination);
+                    return;
+                }
+#endif
                 Buffer.Memmove(ref destination._reference, ref _reference, (uint)_length);
             }
             else
@@ -346,6 +416,13 @@ namespace System
             bool retVal = false;
             if ((uint)_length <= (uint)destination.Length)
             {
+#if CORECLR
+                if (IsSoa || destination.IsSoa)
+                {
+                    ((ReadOnlySpan<T>)this).CopySoa(destination);
+                    return true;
+                }
+#endif
                 Buffer.Memmove(ref destination._reference, ref _reference, (uint)_length);
                 retVal = true;
             }
@@ -356,14 +433,24 @@ namespace System
         /// Returns true if left and right point at the same memory and have the same length.  Note that
         /// this does *not* check to see if the *contents* are equal.
         /// </summary>
-        public static bool operator ==(Span<T> left, Span<T> right) =>
-            left._length == right._length &&
-            Unsafe.AreSame(ref left._reference, ref right._reference);
+        public static bool operator ==(Span<T> left, Span<T> right)
+        {
+            if (left._length != right._length)
+                return false;
+#if CORECLR
+            if (left.IsSoa || right.IsSoa)
+                return ReferenceEquals(left._soaArray, right._soaArray) && left._soaStart == right._soaStart;
+#endif
+            return Unsafe.AreSame(ref left._reference, ref right._reference);
+        }
 
         /// <summary>
         /// Defines an implicit conversion of a <see cref="Span{T}"/> to a <see cref="ReadOnlySpan{T}"/>
         /// </summary>
         public static implicit operator ReadOnlySpan<T>(Span<T> span) =>
+#if CORECLR
+            span._soaArray != null ? new ReadOnlySpan<T>(span._soaArray, span._soaStart, span._length, soa: true) :
+#endif
             new ReadOnlySpan<T>(ref span._reference, span._length);
 
         /// <summary>
@@ -392,6 +479,10 @@ namespace System
             if ((uint)start > (uint)_length)
                 ThrowHelper.ThrowArgumentOutOfRangeException();
 
+#if CORECLR
+            if (_soaArray != null)
+                return new Span<T>(_soaArray, _soaStart + start, _length - start, soa: true);
+#endif
             return new Span<T>(ref Unsafe.Add(ref _reference, (nint)(uint)start /* force zero-extension */), _length - start);
         }
 
@@ -409,6 +500,10 @@ namespace System
             if ((uint)start > (uint)_length || (uint)length > (uint)(_length - start))
                 ThrowHelper.ThrowArgumentOutOfRangeException();
 
+#if CORECLR
+            if (_soaArray != null)
+                return new Span<T>(_soaArray, _soaStart + start, length, soa: true);
+#endif
             return new Span<T>(ref Unsafe.Add(ref _reference, (nint)(uint)start /* force zero-extension */), length);
         }
 

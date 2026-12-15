@@ -7359,6 +7359,40 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
     return true;
 }
 
+// Materialize a span from a logical row reference. Raw references follow the normal managed constructors.
+bool Compiler::impImportSoaSpan(CORINFO_CLASS_HANDLE spanClass, CORINFO_SIG_INFO& signature)
+{
+    const unsigned numArgs = signature.numArgs;
+    if ((numArgs != 1 && numArgs != 2) || impStackHeight() < numArgs ||
+        impStackTop(numArgs - 1).seTypeInfo.GetSoaRefOperand() == nullptr ||
+        strip(info.compCompHnd->getArgType(&signature, signature.args, nullptr)) != CORINFO_TYPE_BYREF ||
+        !isSpanClass(spanClass) || info.compCompHnd->getClassNumInstanceFields(spanClass) != 4)
+    {
+        return false;
+    }
+
+    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Create span from SoA row"));
+    GenTree* length = numArgs == 2 ? impPopStack().val : gtNewIconNode(1);
+    const SoaRefOperand* row = impPopStack().seTypeInfo.GetSoaRefOperand();
+
+    unsigned span = lvaGrabTemp(true DEBUGARG("span from SoA row"));
+    lvaSetStruct(span, spanClass, false);
+    GenTree* reference = row->raw == BAD_VAR_NUM ? gtNewZeroConNode(TYP_BYREF) : gtNewLclvNode(row->raw, TYP_BYREF);
+    GenTree* array = gtNewLclvNode(row->array, TYP_REF);
+    GenTree* start = gtNewCastNode(TYP_INT, gtNewLclvNode(row->index, TYP_I_IMPL), false, TYP_INT);
+
+    impAppendTree(gtNewStoreLclFldNode(span, TYP_BYREF, getSpanFieldOffset(spanClass, 0), reference),
+                  CHECK_SPILL_ALL, impCurStmtDI);
+    impAppendTree(gtNewStoreLclFldNode(span, TYP_INT, getSpanFieldOffset(spanClass, 1), length),
+                  CHECK_SPILL_ALL, impCurStmtDI);
+    impAppendTree(gtNewStoreLclFldNode(span, TYP_REF, getSpanFieldOffset(spanClass, 2), array),
+                  CHECK_SPILL_ALL, impCurStmtDI);
+    impAppendTree(gtNewStoreLclFldNode(span, TYP_INT, getSpanFieldOffset(spanClass, 3), start),
+                  CHECK_SPILL_ALL, impCurStmtDI);
+    impPushOnStack(impCreateLocalNode(span DEBUGARG(0)), makeTypeInfo(CORINFO_TYPE_VALUECLASS, spanClass));
+    return true;
+}
+
 bool Compiler::impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end)
 {
     if (end - call < 1 + sizeof(mdToken) || *call != CEE_CALL)
@@ -7369,6 +7403,20 @@ bool Compiler::impConsumeSoaRefIdentity(const BYTE* call, const BYTE* end)
     if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_INTRINSIC) == 0)
         return false;
     const NamedIntrinsic intrinsic = lookupNamedIntrinsic(token.hMethod);
+    if (impStackHeight() >= 2 && impStackTop(1).seTypeInfo.GetSoaRefOperand() != nullptr)
+    {
+        const char* className = nullptr;
+        const char* namespaceName = nullptr;
+        const char* name = info.compCompHnd->getMethodNameFromMetadata(token.hMethod, &className, &namespaceName, nullptr, 0);
+        if (className != nullptr && namespaceName != nullptr && strcmp(className, "MemoryMarshal") == 0 &&
+            strcmp(namespaceName, "System.Runtime.InteropServices") == 0 &&
+            (strcmp(name, "CreateSpan") == 0 || strcmp(name, "CreateReadOnlySpan") == 0))
+        {
+            CORINFO_SIG_INFO sig;
+            info.compCompHnd->getMethodSig(token.hMethod, &sig);
+            return impImportSoaSpan(sig.retTypeClass, sig);
+        }
+    }
     if (intrinsic == NI_SRCS_UNSAFE_AsRef)
     {
         if (impStackHeight() == 0 || impStackTop().seTypeInfo.GetSoaRefOperand() == nullptr)
@@ -11873,6 +11921,9 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
 
                 // Insert the security callout before any actual code is generated
                 impHandleAccessAllowed(callInfo.accessAllowed, &callInfo.callsiteCalloutHelper);
+
+                if (impImportSoaSpan(resolvedToken.hClass, callInfo.sig))
+                    break;
 
                 // There are three different cases for new.
                 // Object size is variable (depends on arguments).

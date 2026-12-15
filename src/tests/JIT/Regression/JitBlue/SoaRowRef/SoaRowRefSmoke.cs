@@ -171,6 +171,7 @@ internal static class SoaRowRefSmoke
         CheckReflectionRowRefs(initial);
         CheckInstanceMemberRefs(initial);
         CheckInPlaceSort(args.Length == 0);
+        CheckCoreLibSpan(args.Length == 0);
 #if SOA_MANAGED_CALLI
         CheckManagedFunctionPointers(initial);
 #endif
@@ -2139,6 +2140,135 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket ReturnNullRef(Ticket[] rows) => ref Unsafe.NullRef<Ticket>();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UpdateCoreLibSpan(Span<Ticket> span)
+    {
+        ref Ticket row = ref span[0];
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost += 100;
+        row.Tax += 1m;
+    }
+
+    private static void CheckCoreLibSpan(bool expectSoa)
+    {
+        Ticket[] rows = new Ticket[8];
+        for (int i = 0; i < rows.Length; i++)
+            rows[i] = MakeSortTicket(i);
+
+        Span<Ticket> span = rows.AsSpan(1..^1).Slice(2, 3);
+        UpdateCoreLibSpan(span);
+        Ticket expected = MakeSortTicket(3);
+        expected.Cost += 100;
+        expected.Tax += 1m;
+        if (!Matches(span[0], expected) || !Matches(rows[3], expected))
+            throw new Exception("Span did not preserve its logical row reference");
+
+        ref Ticket first = ref rows[3];
+        Span<Ticket> single = new Span<Ticket>(ref first);
+        ReadOnlySpan<Ticket> singleReadOnly = new ReadOnlySpan<Ticket>(in first);
+        Span<Ticket> fromRef = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref first, 2);
+        ReadOnlySpan<Ticket> readOnlyFromRef = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(in first, 2);
+        if (single.Length != 1 || fromRef.Length != 2 ||
+            !Matches(single[0], expected) || !Matches(singleReadOnly[0], expected) ||
+            !Matches(fromRef[1], rows[4]) || !Matches(readOnlyFromRef[1], rows[4]))
+            throw new Exception("A span created from a row reference lost its backing storage");
+
+        ReadOnlySpan<Ticket> readOnly = span;
+        int next = 3;
+        foreach (ref readonly Ticket row in readOnly)
+        {
+            if (!Matches(row, rows[next++]))
+                throw new Exception("ReadOnlySpan enumerated the wrong row");
+        }
+        if (next != 6)
+            throw new Exception("ReadOnlySpan enumerated the wrong number of rows");
+
+        rows.AsSpan(0, 4).CopyTo(rows.AsSpan(1, 4));
+        for (int i = 0; i < 4; i++)
+            if (!Matches(rows[i + 1], i == 3 ? expected : MakeSortTicket(i)))
+                throw new Exception("Span copy corrupted a row when ranges overlapped");
+
+        Span<Ticket> contiguous = stackalloc Ticket[3];
+        span.CopyTo(contiguous);
+        if (!((ReadOnlySpan<Ticket>)span).SequenceEqual(contiguous, comparer: null))
+            throw new Exception("Span did not copy from an array to stack storage");
+        contiguous.Reverse();
+        contiguous.CopyTo(span);
+        if (!((ReadOnlySpan<Ticket>)span).SequenceEqual(contiguous, comparer: null))
+            throw new Exception("Span did not copy from stack storage to the array");
+        if (!span.Overlaps(rows.AsSpan(4, 2), out int offset) || offset != 1 ||
+            span.Overlaps(contiguous) || span.Overlaps(rows.AsSpan(0, 1)))
+            throw new Exception("Span reported incorrect overlap");
+
+        Memory<Ticket> memory = rows;
+        ReadOnlyMemory<Ticket> readOnlyMemory = memory;
+        if (!Matches(memory.Slice(3, 3).Span[0], span[0]) ||
+            !Matches(readOnlyMemory.Slice(4, 2).Span[0], span[1]))
+            throw new Exception("Memory returned the wrong span over an array");
+
+        span.Fill(expected);
+        for (int i = 3; i < 6; i++)
+            if (!Matches(rows[i], expected))
+                throw new Exception("Span fill did not update a row");
+
+        span.Clear();
+        foreach (Ticket row in span)
+            if (!Matches(row, default))
+                throw new Exception("Span clear did not clear a row");
+
+        var comparer = System.Collections.Generic.Comparer<Ticket>.Create(
+            static (left, right) => left.Cost.CompareTo(right.Cost));
+        Ticket[] sortable = new Ticket[128];
+        int[] items = new int[sortable.Length];
+        for (int i = 0; i < sortable.Length; i++)
+        {
+            sortable[i] = MakeSortTicket(i);
+            items[i] = i;
+        }
+
+        Span<Ticket> range = sortable.AsSpan(1, sortable.Length - 2);
+        range.Sort(items.AsSpan(1, range.Length), comparer);
+        CheckSortedTickets(sortable, 1, range.Length);
+        for (int i = 0; i < sortable.Length; i++)
+            if (items[i] != sortable[i].Id)
+                throw new Exception("Span pair sort separated a row from its payload");
+
+        range.Reverse();
+        range.Sort(comparer.Compare);
+        CheckSortedTickets(sortable, 1, range.Length);
+        Ticket sought = range[range.Length / 2];
+        if (range.BinarySearch(sought, comparer) < 0 || ((ReadOnlySpan<Ticket>)range).IndexOf(sought, comparer: null) < 0)
+            throw new Exception("Span search did not find the row");
+
+        ReadOnlySpan<Ticket> sorted = range;
+        int found = sorted.IndexOfAny(sought, sought, comparer: null);
+        if (found < 0 || !Matches(sorted[found], sought) ||
+            sorted.IndexOfAny(sorted.Slice(found, 1), comparer: null) != found ||
+            sorted.LastIndexOf(sorted.Slice(found, 1), comparer: null) < found ||
+            sorted.Count(sought, comparer: null) != 1)
+            throw new Exception("Span search did not preserve complete logical rows");
+
+        Span<Ticket> replaced = new Ticket[range.Length];
+        sorted.Replace(replaced, sought, default, comparer: null);
+        for (int i = 0; i < sorted.Length; i++)
+            if (!Matches(replaced[i], i == found ? default : sorted[i]))
+                throw new Exception("Span replacement changed the wrong row");
+
+        if (expectSoa)
+        {
+            range.Reverse();
+            range.Sort(range, comparer);
+            CheckSortedTickets(sortable, 1, range.Length);
+
+            try
+            {
+                _ = span.GetPinnableReference();
+                throw new Exception("A populated SoA span exposed a contiguous address");
+            }
+            catch (PlatformNotSupportedException) { }
+        }
+    }
 
     private static void CheckInPlaceSort(bool expectSoa)
     {

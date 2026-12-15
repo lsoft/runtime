@@ -1304,8 +1304,9 @@ public:
                 dsc->lvType    = rep.AccessType;
 
                 // Are we promoting Span<>._length field?
-                if ((rep.Offset == OFFSETOF__CORINFO_Span__length) && (rep.AccessType == TYP_INT) &&
-                    m_compiler->lvaGetDesc(agg->LclNum)->IsSpan())
+                LclVarDsc* span = m_compiler->lvaGetDesc(agg->LclNum);
+                if (rep.AccessType == TYP_INT && span->IsSpan() &&
+                    rep.Offset == m_compiler->getSpanFieldOffset(span->GetLayout()->GetClassHandle(), 1))
                 {
                     dsc->SetIsNeverNegative(true);
                 }
