@@ -5890,6 +5890,7 @@ private:
     {
         unsigned physical;
         CORINFO_CLASS_HANDLE element;
+        bool ordinaryByref;
     };
     unsigned impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots);
     bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end, bool arrayGetter = false);

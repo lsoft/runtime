@@ -6869,18 +6869,30 @@ unsigned Compiler::impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot*
     for (unsigned slot = 0; slot < sig->numArgs;)
     {
         CORINFO_CLASS_HANDLE element = nullptr;
-        const bool row = slot + 2 < sig->numArgs &&
-                         strip(info.compCompHnd->getArgType(sig, args[slot + 2], nullptr)) == CORINFO_TYPE_BYREF;
+        // Only the third slot of an expanded argument is a byref to an eligible row type.
+        if (slot + 2 < sig->numArgs &&
+            strip(info.compCompHnd->getArgType(sig, args[slot + 2], nullptr)) == CORINFO_TYPE_BYREF)
+        {
+            CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(sig, args[slot + 2]);
+            CORINFO_CLASS_HANDLE referent = nullptr;
+            if (info.compCompHnd->getChildType(byref, &referent) == CORINFO_TYPE_VALUECLASS &&
+                (info.compCompHnd->getClassAttribs(referent) & CORINFO_FLG_SOA_PROTOTYPE) != 0)
+                element = referent;
+        }
+        const bool row = element != nullptr;
         if (row)
         {
             CORINFO_CLASS_HANDLE array = info.compCompHnd->getArgClass(sig, args[slot]);
+            CORINFO_CLASS_HANDLE arrayElement = nullptr;
             if (array == nullptr ||
-                info.compCompHnd->getChildType(array, &element) != CORINFO_TYPE_VALUECLASS ||
-                strip(info.compCompHnd->getArgType(sig, args[slot + 1], nullptr)) != CORINFO_TYPE_NATIVEINT ||
-                (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) == 0)
+                info.compCompHnd->getChildType(array, &arrayElement) != CORINFO_TYPE_VALUECLASS ||
+                arrayElement != element ||
+                strip(info.compCompHnd->getArgType(sig, args[slot + 1], nullptr)) != CORINFO_TYPE_NATIVEINT)
                 BADCODE("Invalid SoA bridge argument list");
         }
-        slots[logicalCount++] = {slot, element};
+        const bool ordinaryByref =
+            !row && strip(info.compCompHnd->getArgType(sig, args[slot], nullptr)) == CORINFO_TYPE_BYREF;
+        slots[logicalCount++] = {slot, element, ordinaryByref};
         slot += row ? 3 : 1;
     }
     return logicalCount;
@@ -6947,7 +6959,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
                 return false;
             hasLogicalArgument = true;
         }
-        else if (entry.val->TypeIs(TYP_BYREF) != (slots[i].element != nullptr))
+        else if (entry.val->TypeIs(TYP_BYREF) != (slots[i].element != nullptr || slots[i].ordinaryByref))
             return false;
     }
     if (!hasLogicalArgument && !arrayGetter)

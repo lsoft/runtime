@@ -5005,6 +5005,17 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
     }
 }
 
+static TypeHandle GetSoaArgumentElement(TypeHandle argument)
+{
+    if (argument.IsByRef())
+    {
+        TypeHandle element = argument.GetTypeParam();
+        if (element.IsValueType() && element.AsMethodTable()->GetSoaPrototypeElementShape() != 0)
+            return element;
+    }
+    return TypeHandle();
+}
+
 static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = nullptr, bool dispatchDeclaration = false)
 {
     STANDARD_VM_CONTRACT;
@@ -5059,9 +5070,9 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
             TypeHandle arg = sig.GetLastTypeHandleThrowing();
             if (arg.IsByRef())
             {
-                TypeHandle element = arg.GetTypeParam();
-                if (!element.IsValueType() || element.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
-                    return TypeHandle();
+                TypeHandle element = GetSoaArgumentElement(arg);
+                if (element.IsNull())
+                    continue;
                 if (firstElement.IsNull())
                     firstElement = element;
                 slots += 2;
@@ -5187,7 +5198,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         MetaSig count(original);
         slotCount = count.NumFixedArgs() + hasReceiver + (returnsRef ? 2 : 0);
         while (count.NextArg() != ELEMENT_TYPE_END)
-            if (count.GetLastTypeHandleThrowing().IsByRef())
+            if (!GetSoaArgumentElement(count.GetLastTypeHandleThrowing()).IsNull())
                 slotCount += 2;
     }
     sig.AppendData(slotCount);
@@ -5222,9 +5233,9 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         while (sourceSig.NextArg() != ELEMENT_TYPE_END)
         {
             TypeHandle arg = sourceSig.GetLastTypeHandleThrowing();
-            if (arg.IsByRef())
+            TypeHandle elementType = GetSoaArgumentElement(arg);
+            if (!elementType.IsNull())
             {
-                TypeHandle elementType = arg.GetTypeParam();
                 sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
                 sig.AppendPointer(ClassLoader::LoadArrayTypeThrowing(elementType).AsPtr());
                 sig.AppendElementType(ELEMENT_TYPE_I);
