@@ -579,11 +579,15 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         if (reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) != CORINFO_SOA_REF_UNCACHED_DELEGATE ||
             objRef->GetMethodTable() != soaStatic->GetMethodTable() ||
             !COMDelegate::HasSingleTarget(delegate) || delegate->GetHelperObject() != nullptr ||
-            delegate->GetMethodPtrAux() == (PCODE)NULL || delegate->GetTarget() != objRef)
+            delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
             COMPlusThrow(kPlatformNotSupportedException);
 
+        const bool open = delegate->GetMethodPtrAux() != (PCODE)NULL;
+        if (open ? delegate->GetTarget() != objRef : delegate->GetTarget() == nullptr)
+            COMPlusThrow(kPlatformNotSupportedException);
         MethodDesc* target = COMDelegate::GetMethodDesc(objRef);
-        if (!target->IsStatic() || !target->GetMethodTable()->GetClass()->IsBeforeFieldInit())
+        if ((target->IsStatic() != 0) != open ||
+            (open ? !target->GetMethodTable()->GetClass()->IsBeforeFieldInit() : target->GetMethodTable()->IsValueType()))
             COMPlusThrow(kPlatformNotSupportedException);
 
         MetaSig declaration(soaStatic);
@@ -599,7 +603,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
         }
 
         GCX_PREEMP();
-        target = GetOrCreateSoaRefBridge(target);
+        target = GetOrCreateSoaRefBridge(target, false, false, false, open);
         if (target == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
         target->PrepareForUseAsACallTargetOfANativeImage();

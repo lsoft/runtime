@@ -5884,6 +5884,13 @@ private:
                                      unsigned sourceArray, unsigned sourceRaw, const CORINFO_CALL_INFO* ordinary,
                                      GenTree* ordinaryReceiver, GenTree* ordinaryValue);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
+    struct SoaArgumentSlot
+    {
+        unsigned physical;
+        CORINFO_CLASS_HANDLE element;
+    };
+    unsigned impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots);
+    bool impConsumeSoaArgumentList(const BYTE* call, const BYTE* end);
     OPCODE impMatchSoaRefAccessor(const BYTE* call, const BYTE* end, CORINFO_CLASS_HANDLE elementClass,
                                   bool setter, CORINFO_FIELD_INFO* field);
     void impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool hasSoaLdelema);
@@ -8307,6 +8314,7 @@ public:
 #define OMF_HAS_STACK_ARRAY                    0x00100000 // Method contains stack allocated arrays
 #define OMF_HAS_BOUNDS_CHECKS                  0x00200000 // Method contains bounds checks
 #define OMF_HAS_EARLY_QMARKS                   0x00400000 // Method contains early expandable QMARKs
+#define OMF_HAS_SOA_STACK_REF                  0x00800000 // Importer has seen a logical SoA stack reference
 
     // clang-format on
 

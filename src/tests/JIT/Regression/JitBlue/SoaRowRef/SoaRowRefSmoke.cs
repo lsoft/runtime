@@ -280,6 +280,14 @@ internal static class SoaRowRefSmoke
             CallSoaDelegate(cross, first, second: true) != replacement.Cost + 89 ||
             cross[1].Cost != replacement.Cost + 89)
             return 32;
+        Ticket[] closedRows = [initial, replacement];
+        var closedA = new FinalRowRefReceiver(17);
+        var closedB = new FinalRowRefReceiver(29);
+        if (CallSoaDelegate(closedRows, closedA.Update, second: true) != replacement.Cost + 18 ||
+            CallSoaDelegate(closedRows, closedB.Update, second: true) != replacement.Cost + 48 ||
+            CallSoaDelegate(closedRows, closedA.Update, second: true) != replacement.Cost + 66 ||
+            closedA.Calls != 2 || closedB.Calls != 1)
+            return 81;
         try
         {
             CallSoaDelegate(cross, null!, second: true);
@@ -292,7 +300,7 @@ internal static class SoaRowRefSmoke
         }
         if (args.Length == 0)
         {
-            foreach (OrdinaryMutation rejected in new[] { ordinary, first + second })
+            foreach (OrdinaryMutation rejected in new[] { first + second, ordinary + first })
             {
                 try
                 {
@@ -479,6 +487,28 @@ internal static class SoaRowRefSmoke
             if (leadingValueCount != initialLeadingValueCount + 1 || !Matches(leadingValueRows[0], initial))
                 return 78;
         }
+        for (int mask = 0; mask < 8; mask++)
+        {
+            Ticket[] fullRows = [initial, replacement];
+            SmallTicket[] smallRows = [new SmallTicket { Cost = 17 }];
+            var leftHolder = new TicketHolder { Value = initial };
+            var rightHolder = new TicketHolder { Value = replacement, Small = new SmallTicket { Cost = 17 } };
+            long total = CallWithArgumentList(fullRows, smallRows, leftHolder, rightHolder, mask);
+            if (total != initial.Cost + replacement.Cost + 17 + 37 ||
+                fullRows[0].Cost != initial.Cost + ((mask & 1) != 0 ? 11 : 0) ||
+                leftHolder.Value.Cost != initial.Cost + ((mask & 1) == 0 ? 11 : 0) ||
+                smallRows[0].Cost != 17 + ((mask & 2) != 0 ? 18 : 0) ||
+                rightHolder.Small.Cost != 17 + ((mask & 2) == 0 ? 18 : 0) ||
+                fullRows[1].Cost != replacement.Cost + ((mask & 4) != 0 ? 13 : 0) ||
+                rightHolder.Value.Cost != replacement.Cost + ((mask & 4) == 0 ? 13 : 0))
+                return 79;
+        }
+        Ticket[] virtualListRows = [initial];
+        SmallTicket[] virtualListSmall = [new SmallTicket { Cost = 30 }];
+        if (CallVirtualArgumentList(new FirstListReceiver(), virtualListRows, virtualListSmall) != initial.Cost + 7 ||
+            CallVirtualArgumentList(new SecondListReceiver(), virtualListRows, virtualListSmall) != 37 ||
+            virtualListRows[0].Cost != initial.Cost + 7 || virtualListSmall[0].Cost != 37)
+            return 80;
         foreach (bool useLeftArray in new[] { false, true })
         {
             foreach (bool useRightArray in new[] { false, true })
@@ -660,15 +690,8 @@ internal static class SoaRowRefSmoke
         {
         }
 
-        try
-        {
-            PassRef(rows, 1);
-            return 9;
-        }
-        catch (PlatformNotSupportedException)
-        {
-            return rows[1].Cost == 82 ? 0 : 10;
-        }
+        PassRef(rows, 1);
+        return rows[1].Cost == 83 ? 0 : 10;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1432,6 +1455,72 @@ internal static class SoaRowRefSmoke
         row.Cost += value;
         return ref row;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallWithArgumentList(Ticket[] rows, SmallTicket[] small, TicketHolder leftHolder,
+                                             TicketHolder rightHolder, int mask)
+    {
+        ref Ticket left = ref leftHolder.Value;
+        if ((mask & 1) != 0)
+            left = ref rows[0];
+        ref SmallTicket middle = ref rightHolder.Small;
+        if ((mask & 2) != 0)
+            middle = ref small[0];
+        ref Ticket right = ref rightHolder.Value;
+        if ((mask & 4) != 0)
+            right = ref rows[1];
+        long result = UpdateArgumentList(GetLeadingValue(), ref left, ref middle, 13, ref right);
+        ref SmallTicket selected = ref SelectMiddle(ref left, ref middle, ref right);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        selected.Cost += 5;
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long UpdateArgumentList(long first, ref Ticket left, ref SmallTicket middle, long second,
+                                           ref Ticket right)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        left.Cost += first;
+        middle.Cost += second;
+        right.Cost += second;
+        return left.Cost + middle.Cost + right.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref SmallTicket SelectMiddle(ref Ticket left, ref SmallTicket middle, ref Ticket right)
+    {
+        GC.KeepAlive(left.Id + right.Id);
+        return ref middle;
+    }
+
+    private abstract class ListReceiver
+    {
+        public abstract long Update(ref Ticket row, long delta, ref SmallTicket small);
+    }
+
+    private sealed class FirstListReceiver : ListReceiver
+    {
+        public override long Update(ref Ticket row, long delta, ref SmallTicket small)
+        {
+            row.Cost += delta;
+            return row.Cost;
+        }
+    }
+
+    private sealed class SecondListReceiver : ListReceiver
+    {
+        public override long Update(ref Ticket row, long delta, ref SmallTicket small)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            small.Cost += delta;
+            return small.Cost;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallVirtualArgumentList(ListReceiver receiver, Ticket[] rows, SmallTicket[] small) =>
+        receiver.Update(ref rows[0], 7, ref small[0]);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeDifferentRows(Ticket[] full, SmallTicket[] small, TicketHolder holder,
