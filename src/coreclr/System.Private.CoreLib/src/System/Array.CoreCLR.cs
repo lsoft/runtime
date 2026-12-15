@@ -124,6 +124,7 @@ namespace System
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void IntroSortSoa<TKey, TValue>(
             TKey[] keys, TValue[]? items, int index, int length, int depth, Comparison<TKey> comparison)
         {
@@ -136,56 +137,94 @@ namespace System
                 }
                 depth--;
 
-                int left = index;
-                int last = index + length - 1;
-                int right = last;
-                TKey pivot = keys[index + (length >> 1)];
-                while (left <= right)
-                {
-                    TKey leftKey = keys[left];
-                    while (comparison(leftKey, pivot) < 0)
-                    {
-                        if (left == last)
-                            throw new IndexOutOfRangeException();
-                        leftKey = keys[++left];
-                    }
-
-                    TKey rightKey = keys[right];
-                    while (comparison(pivot, rightKey) < 0)
-                    {
-                        if (right == index)
-                            throw new IndexOutOfRangeException();
-                        rightKey = keys[--right];
-                    }
-
-                    if (left > right)
-                        break;
-
-                    if (left < right)
-                    {
-                        keys[left] = rightKey;
-                        keys[right] = leftKey;
-                        SwapSoaItems(items, left, right);
-                    }
-                    left++;
-                    right--;
-                }
-
-                int leftLength = right - index + 1;
-                int rightLength = last - left + 1;
-                if (leftLength < rightLength)
-                {
-                    IntroSortSoa(keys, items, index, leftLength, depth, comparison);
-                    index = left;
-                    length = rightLength;
-                }
-                else
-                {
-                    IntroSortSoa(keys, items, left, rightLength, depth, comparison);
-                    length = leftLength;
-                }
+                int pivot = PickPivotAndPartitionSoa(keys, items, index, length, comparison);
+                IntroSortSoa(keys, items, pivot + 1, index + length - pivot - 1, depth, comparison);
+                length = pivot - index;
             }
 
+            if (length <= 3)
+            {
+                if (length > 1)
+                {
+                    SwapSoaIfGreater(keys, items, index, index + 1, comparison);
+                    if (length == 3)
+                    {
+                        SwapSoaIfGreater(keys, items, index, index + 2, comparison);
+                        SwapSoaIfGreater(keys, items, index + 1, index + 2, comparison);
+                    }
+                }
+                return;
+            }
+
+            InsertionSortSoa(keys, items, index, length, comparison);
+        }
+
+        private static void SwapSoaIfGreater<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int left, int right, Comparison<TKey> comparison)
+        {
+            TKey leftKey = keys[left];
+            TKey rightKey = keys[right];
+            if (comparison(leftKey, rightKey) > 0)
+            {
+                keys[left] = rightKey;
+                keys[right] = leftKey;
+                SwapSoaItems(items, left, right);
+            }
+        }
+
+        private static int PickPivotAndPartitionSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
+        {
+            int last = index + length - 1;
+            int middle = index + ((length - 1) >> 1);
+
+            SwapSoaIfGreater(keys, items, index, middle, comparison);
+            SwapSoaIfGreater(keys, items, index, last, comparison);
+            SwapSoaIfGreater(keys, items, middle, last, comparison);
+
+            TKey pivot = keys[middle];
+            int pivotIndex = last - 1;
+            keys[middle] = keys[pivotIndex];
+            keys[pivotIndex] = pivot;
+            SwapSoaItems(items, middle, pivotIndex);
+            int left = index, right = pivotIndex;
+
+            while (left < right)
+            {
+                TKey leftKey;
+                while (comparison(leftKey = keys[++left], pivot) < 0)
+                {
+                    // An inconsistent comparer could step past this subrange's sentinel.
+                    if (left == pivotIndex)
+                        throw new IndexOutOfRangeException();
+                }
+                TKey rightKey;
+                while (comparison(pivot, rightKey = keys[--right]) < 0)
+                {
+                    if (right == index)
+                        throw new IndexOutOfRangeException();
+                }
+
+                if (left >= right)
+                    break;
+
+                keys[left] = rightKey;
+                keys[right] = leftKey;
+                SwapSoaItems(items, left, right);
+            }
+
+            if (left != pivotIndex)
+            {
+                keys[pivotIndex] = keys[left];
+                keys[left] = pivot;
+                SwapSoaItems(items, left, pivotIndex);
+            }
+            return left;
+        }
+
+        private static void InsertionSortSoa<TKey, TValue>(
+            TKey[] keys, TValue[]? items, int index, int length, Comparison<TKey> comparison)
+        {
             int end = index + length;
             for (int i = index + 1; i < end; i++)
             {

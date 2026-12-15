@@ -2176,6 +2176,33 @@ internal static class SoaRowRefSmoke
 
         if (expectSoa)
         {
+            Ticket[] indexed = new Ticket[count + 2];
+            var contiguous = new ValueTuple<Ticket>[count];
+            for (int i = 0; i < count; i++)
+            {
+                Ticket value = MakeSortTicket(i);
+                value.Cost = Math.Min(i, count - 1 - i);
+                indexed[i + 1] = value;
+                contiguous[i] = new ValueTuple<Ticket>(value);
+            }
+            int indexedComparisons = 0;
+            int spanComparisons = 0;
+            Array.Sort(indexed, 1, count, System.Collections.Generic.Comparer<Ticket>.Create((left, right) =>
+            {
+                indexedComparisons++;
+                return comparison(left, right);
+            }));
+            contiguous.AsSpan().Sort((left, right) =>
+            {
+                spanComparisons++;
+                return comparison(left.Item1, right.Item1);
+            });
+            if (indexedComparisons != spanComparisons)
+                throw new Exception("Indexed introsort compared keys differently from span introsort");
+            for (int i = 0; i < count; i++)
+                if (!Matches(indexed[i + 1], contiguous[i].Item1))
+                    throw new Exception("Indexed introsort partitioned rows differently from span introsort");
+
             Array.Sort(rows, rows, comparer);
             CheckSortedTickets(rows, 0, count);
 
@@ -2198,7 +2225,7 @@ internal static class SoaRowRefSmoke
                         throw new Exception("An interrupted SoA sort separated a payload from its key");
             }
 
-            Ticket[] small = [MakeSortTicket(1), MakeSortTicket(2), MakeSortTicket(0)];
+            Ticket[] small = [MakeSortTicket(1), MakeSortTicket(2), MakeSortTicket(0), MakeSortTicket(3)];
             comparisons = 0;
             try
             {
