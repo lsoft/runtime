@@ -5000,15 +5000,22 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
 {
     if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(method))
         return true;
-    if (sig.NumFixedArgs() != 2)
+    if (sig.NumFixedArgs() == 0)
         return false;
     sig.NextArg();
     TypeHandle first = sig.GetLastTypeHandleThrowing();
+    TypeHandle firstElement = GetSoaArgumentElement(first);
+    TypeHandle result = sig.GetRetTypeHandleThrowing();
+    if (!firstElement.IsNull() && result.IsByRef() && result != first)
+        return true;
+    if (sig.NumFixedArgs() != 2)
+        return false;
     sig.NextArg();
     TypeHandle second = sig.GetLastTypeHandleThrowing();
-    if (!GetSoaArgumentElement(first).IsNull())
+    if (!firstElement.IsNull())
         return (second.IsByRef() && GetSoaArgumentElement(second).IsNull()) || IsSoaStructArgument(second);
-    return !GetSoaArgumentElement(second).IsNull() && (first.IsByRef() || IsSoaStructArgument(first));
+    return !GetSoaArgumentElement(second).IsNull() &&
+           (first.IsByRef() || IsSoaStructArgument(first) || (result.IsByRef() && result != second));
 }
 
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature)
@@ -5017,7 +5024,7 @@ static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* sign
     if (UsesSoaArgumentList(original, sig))
     {
         signature->callConv = static_cast<CorInfoCallConv>(signature->callConv | CORINFO_CALLCONV_SOA_ARG_LIST);
-        if (sig.GetRetTypeHandleThrowing().IsByRef())
+        if (!GetSoaArgumentElement(sig.GetRetTypeHandleThrowing()).IsNull())
             signature->flags |= CORINFO_SIGFLAG_SOA_REF_RESULT | CORINFO_SIGFLAG_SOA_MIXED_RESULT;
         return;
     }
@@ -5072,16 +5079,14 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     const bool arrayGetter = result.IsByRef() && IsSoaRefArrayGetter(method);
     if (UsesSoaArgumentList(method, sig))
     {
-        const bool refResult = result.IsByRef();
-        const bool ordinaryResult = sig.IsReturnTypeVoid() || IsSoaRefValueArg(result) ||
+        TypeHandle resultElement = GetSoaArgumentElement(result);
+        const bool refResult = !resultElement.IsNull();
+        const bool ordinaryResult = sig.IsReturnTypeVoid() || result.IsByRef() || IsSoaRefValueArg(result) ||
                                     (result.IsValueType() && !result.IsByRefLike());
         if (!refResult && !ordinaryResult)
             return TypeHandle();
         if (IsSoaRefDelegateDeclaration(method) ||
             ((!dispatchDeclaration || !method->IsVtableMethod()) && method->GetILHeader() == nullptr))
-            return TypeHandle();
-        TypeHandle resultElement = refResult ? result.GetTypeParam() : TypeHandle();
-        if (refResult && (!resultElement.IsValueType() || resultElement.AsMethodTable()->GetSoaPrototypeElementShape() == 0))
             return TypeHandle();
         TypeHandle firstElement;
         unsigned slots = sig.NumFixedArgs() + !method->IsStatic() + (refResult ? 2 : 0);
@@ -5174,6 +5179,11 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         (mixedArgs && (!original->IsStatic() || dispatchDeclaration)))
         return nullptr;
 
+    MetaSig sourceSig(original);
+    const bool generalArgs = UsesSoaArgumentList(original, sourceSig);
+    if (generalArgs && delegateReceiver)
+        return nullptr;
+
     LoaderAllocator* allocator = original->GetLoaderAllocator();
     ILStubCache* cache = allocator->GetILStubCache();
     struct CacheKey : ILStubHashBlobBase
@@ -5193,8 +5203,6 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
     const bool trailingReceiver = hasReceiver && delegateReceiver;
-    MetaSig sourceSig(original);
-    const bool generalArgs = UsesSoaArgumentList(original, sourceSig);
     TypeHandle extraArg;
     bool boundValue = false;
     if (!generalArgs && sourceSig.NumFixedArgs() == 2)

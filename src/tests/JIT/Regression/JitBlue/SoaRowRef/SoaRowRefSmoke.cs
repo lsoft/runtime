@@ -768,6 +768,14 @@ internal static class SoaRowRefSmoke
         SelectArrayGetter(rows, getterHolder, false).Cost += 5;
         SelectArrayGetter(rows, getterHolder, true).Cost += 7;
         UseRefField(rows, getterHolder);
+        Ticket[] fieldResultRows = [initial];
+        SmallTicket[] smallResultRows = [new SmallTicket { Cost = initial.Cost }];
+        var fieldResultHolder = new TicketHolder { Value = initial };
+        UseDifferentRefResult(fieldResultRows, smallResultRows, fieldResultHolder, false);
+        UseDifferentRefResult(fieldResultRows, smallResultRows, fieldResultHolder, true);
+        if (fieldResultRows[0].Cost != initial.Cost + 2 || fieldResultHolder.Value.Cost != initial.Cost + 2 ||
+            smallResultRows[0].Cost != initial.Cost + 6)
+            throw new Exception("Calls returning different ref types lost an alias");
         return rows[1].Cost == 117 && getterHolder.Value.Cost == initial.Cost + 9 ? 0 : 10;
     }
 
@@ -1856,6 +1864,29 @@ internal static class SoaRowRefSmoke
         if (useArray)
             return ref rows[1];
         return ref holder.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseDifferentRefResult(Ticket[] rows, SmallTicket[] small, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        ref long cost = ref ReturnCostField(ref row);
+        ref SmallTicket otherRow = ref ReturnSmallRow(ref row, small);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        cost += 2;
+        otherRow.Cost += 3;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref long ReturnCostField(ref Ticket row) => ref row.Cost;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref SmallTicket ReturnSmallRow(ref Ticket row, SmallTicket[] small)
+    {
+        GC.KeepAlive(row.Id);
+        return ref small[0];
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

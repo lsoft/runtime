@@ -6907,7 +6907,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
 {
     if ((!arrayGetter && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0) ||
         (end - callCode < 1 + sizeof(mdToken)) ||
-        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (!arrayGetter && impStackHeight() < 2))
+        ((*callCode != CEE_CALL) && (*callCode != CEE_CALLVIRT)) || (!arrayGetter && impStackHeight() == 0))
         return false;
 
     bool hasRow = false;
