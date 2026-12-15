@@ -5118,20 +5118,23 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
     const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
+    const bool trailingReceiver = hasReceiver && delegateReceiver;
     MetaSig sourceSig(original);
     const bool generalArgs = sourceSig.NumFixedArgs() > 2;
     TypeHandle extraArg;
+    bool boundValue = false;
     if (sourceSig.NumFixedArgs() == 2)
     {
         sourceSig.NextArg();
         TypeHandle firstArg = sourceSig.GetLastTypeHandleThrowing();
         sourceSig.NextArg();
         extraArg = firstArg.IsByRef() ? sourceSig.GetLastTypeHandleThrowing() : firstArg;
+        boundValue = delegateReceiver && firstArg == TypeHandle(g_pObjectClass);
     }
     const bool hasSecondRef = !extraArg.IsNull() && extraArg.IsByRef();
     if (mixedArgs && !hasSecondRef)
         return nullptr;
-    const unsigned physicalExtraArgs = extraArg.IsNull() ? 0 : (hasSecondRef ? 2 : 1);
+    const unsigned physicalExtraArgs = extraArg.IsNull() || boundValue ? 0 : (hasSecondRef ? 2 : 1);
     SigBuilder sig;
     sig.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
     unsigned slotCount = (returnsRef ? 3 : 2) + hasReceiver + delegateReceiver + physicalExtraArgs +
@@ -5162,7 +5165,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
             sig.AppendPointer(sourceSig.GetRetTypeHandleThrowing().AsPtr());
         }
     }
-    if (hasReceiver)
+    if (hasReceiver && !trailingReceiver)
     {
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
         sig.AppendPointer(TypeHandle(original->GetMethodTable()).AsPtr());
@@ -5222,10 +5225,15 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
                 sig.AppendPointer(secondElement.AsPtr());
             }
         }
-        else if (!extraArg.IsNull())
+        else if (!extraArg.IsNull() && !boundValue)
         {
             sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
             sig.AppendPointer(extraArg.AsPtr());
+        }
+        if (trailingReceiver)
+        {
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(TypeHandle(original->GetMethodTable()).AsPtr());
         }
         if (returnsRef)
         {
@@ -8029,11 +8037,11 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         {
             MetaSig physical(ftn);
             physical.NextArg();
-            const bool dummyReceiver = source->IsStatic() &&
-                                       physical.GetLastTypeHandleThrowing() == TypeHandle(g_pObjectClass);
+            const bool dummyReceiver = physical.GetLastTypeHandleThrowing() == TypeHandle(g_pObjectClass);
             if (dummyReceiver)
                 args.callConv = static_cast<CorInfoCallConv>(args.callConv | CORINFO_CALLCONV_SOA_DELEGATE_RECEIVER);
-            const unsigned expected = 2 + !source->IsStatic() + dummyReceiver +
+            const bool boundValue = dummyReceiver && (args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0;
+            const unsigned expected = 2 + !source->IsStatic() + (dummyReceiver && !boundValue) +
                                       ((args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0) +
                                       ((args.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0) +
                                       2 * ((args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0);

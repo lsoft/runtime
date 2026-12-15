@@ -613,18 +613,36 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             if (delegate->GetHelperObject() != nullptr || delegate->GetExtraData() == DELEGATE_MARKER_UNMANAGEDFPTR)
                 COMPlusThrow(kPlatformNotSupportedException);
             const bool open = delegate->GetMethodPtrAux() != (PCODE)NULL;
-            if (open ? delegate->GetTarget() != objRef : delegate->GetTarget() == nullptr)
+            const bool hasTarget = delegate->GetTarget() != nullptr;
+            if (open && delegate->GetTarget() != objRef)
                 COMPlusThrow(kPlatformNotSupportedException);
             MethodDesc* target = COMDelegate::GetMethodDesc(objRef);
-            if ((target->IsStatic() != 0) != open ||
-                (open ? !target->GetMethodTable()->GetClass()->IsBeforeFieldInit() : target->GetMethodTable()->IsValueType()))
+            const bool isStatic = target->IsStatic() != 0;
+            const bool boundStatic = !open && isStatic;
+            const bool openInstance = open && !isStatic;
+            if ((!open && !isStatic && !hasTarget) ||
+                (isStatic ? !target->GetMethodTable()->GetClass()->IsBeforeFieldInit() : target->GetMethodTable()->IsValueType()))
                 COMPlusThrow(kPlatformNotSupportedException);
 
             MetaSig declaration(soaStatic);
             MetaSig actual(target);
-            if (actual.NumFixedArgs() != declaration.NumFixedArgs() ||
+            if (actual.NumFixedArgs() + openInstance != declaration.NumFixedArgs() + boundStatic ||
                 actual.GetRetTypeHandleThrowing() != declaration.GetRetTypeHandleThrowing())
                 COMPlusThrow(kPlatformNotSupportedException);
+            if (openInstance)
+            {
+                declaration.NextArg();
+                if (declaration.GetLastTypeHandleThrowing() != TypeHandle(target->GetMethodTable()) ||
+                    actual.NumFixedArgs() != 1)
+                    COMPlusThrow(kPlatformNotSupportedException);
+            }
+            if (boundStatic)
+            {
+                actual.NextArg();
+                if (actual.GetLastTypeHandleThrowing() != TypeHandle(g_pObjectClass) ||
+                    declaration.NumFixedArgs() != 1)
+                    COMPlusThrow(kPlatformNotSupportedException);
+            }
             while (actual.NextArg() != ELEMENT_TYPE_END)
             {
                 declaration.NextArg();
@@ -633,7 +651,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             }
 
             GCX_PREEMP();
-            target = GetOrCreateSoaRefBridge(target, false, false, false, open);
+            target = GetOrCreateSoaRefBridge(target, false, false, false, isStatic || openInstance);
             if (target == nullptr)
                 COMPlusThrow(kPlatformNotSupportedException);
             target->PrepareForUseAsACallTargetOfANativeImage();

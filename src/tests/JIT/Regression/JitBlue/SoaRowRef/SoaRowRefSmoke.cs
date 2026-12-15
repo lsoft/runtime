@@ -308,6 +308,18 @@ internal static class SoaRowRefSmoke
             if (closedRows[1].Cost != replacement.Cost + 121 || closedB.Calls != 2)
                 return 85;
         }
+        var boundMethod = typeof(SoaRowRefSmoke).GetMethod(nameof(ClosedStaticThroughDelegate))!;
+        var bound = (OrdinaryMutation)Delegate.CreateDelegate(typeof(OrdinaryMutation), closedA, boundMethod);
+        var boundNull = (OrdinaryMutation)Delegate.CreateDelegate(typeof(OrdinaryMutation), null, boundMethod);
+        if (CallSoaDelegate(closedRows, bound + boundNull, second: true) != replacement.Cost + 126 ||
+            closedA.Calls != 3)
+            return 86;
+        var openMethod = typeof(FinalRowRefReceiver).GetMethod(nameof(FinalRowRefReceiver.Update))!;
+        var openInstance = (OpenMutation)openMethod.CreateDelegate(typeof(OpenMutation));
+        if (CallOpenInstance(openInstance, closedA, closedRows) != initial.Cost + 17 ||
+            CallOpenInstance(openInstance, closedB, closedRows) != initial.Cost + 46 ||
+            closedA.Calls != 4 || closedB.Calls != 3)
+            return 87;
         try
         {
             CallSoaDelegate(cross, null!, second: true);
@@ -1188,6 +1200,7 @@ internal static class SoaRowRefSmoke
     }
 
     private delegate ref Ticket OrdinaryMutation(ref Ticket row);
+    private delegate ref Ticket OpenMutation(FinalRowRefReceiver receiver, ref Ticket row);
 
     private static Ticket[] multicastOtherRows = Array.Empty<Ticket>();
 
@@ -1202,6 +1215,26 @@ internal static class SoaRowRefSmoke
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket ThrowThroughDelegate(ref Ticket row) => throw new FormatException();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static ref Ticket ClosedStaticThroughDelegate(object state, ref Ticket row)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        if (state is FinalRowRefReceiver receiver)
+        {
+            receiver.Calls++;
+            row.Cost += 3;
+        }
+        else
+        {
+            row.Cost++;
+        }
+        return ref row;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallOpenInstance(OpenMutation callback, FinalRowRefReceiver receiver, Ticket[] rows) =>
+        callback(receiver, ref rows[0]).Cost;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ref Ticket AddThroughDelegate(ref Ticket row)

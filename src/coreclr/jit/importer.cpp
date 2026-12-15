@@ -7502,10 +7502,11 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
     unsigned generalCount = 0;
     const bool bridgeHasReceiver = isSoaBridge && (info.compFlags & CORINFO_FLG_SOA_ROW_REF_RECEIVER) != 0;
     const unsigned bridgeRowArg = bridgeHasReceiver ? 1 : 0;
-    const unsigned bridgePhysicalRowArg = bridgeRowArg +
-        ((info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_DELEGATE_RECEIVER) != 0);
+    const bool bridgeDummyReceiver = (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_DELEGATE_RECEIVER) != 0;
+    const unsigned bridgePhysicalRowArg = bridgeHasReceiver || bridgeDummyReceiver ? 1 : 0;
     const bool bridgeValueFirst = isSoaBridge &&
                                   (info.compMethodInfo->args.callConv & CORINFO_CALLCONV_SOA_VALUE_FIRST) != 0;
+    const bool bridgeBoundValue = bridgeValueFirst && bridgePhysicalRowArg != bridgeRowArg;
     const bool bridgeHasValueArg = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_VALUE_ARG) != 0;
     const bool bridgeHasSecondRef =
         isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_SECOND_REF_ARG) != 0;
@@ -7514,7 +7515,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
     const bool returnsSoaRef = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_REF_RESULT) != 0;
     const bool returnsMixedRef = isSoaBridge && (info.compMethodInfo->args.flags & CORINFO_SIGFLAG_SOA_MIXED_RESULT) != 0;
     const unsigned expectedBridgeArgs =
-        bridgePhysicalRowArg + 2 + bridgeHasValueArg + 2 * bridgeHasSecondRef + returnsSoaRef + returnsMixedRef +
+        bridgeRowArg + bridgeDummyReceiver + 2 + (bridgeHasValueArg && !bridgeBoundValue) +
+        2 * bridgeHasSecondRef + returnsSoaRef + returnsMixedRef +
         2 * bridgeHasMixedArgs;
     const unsigned bridgeOutIndex = generalBridge ? info.compMethodInfo->args.numArgs - 2
                                                   : expectedBridgeArgs - 1 - returnsMixedRef;
@@ -8326,7 +8328,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 {
                     if (bridgeHasValueArg && lclNum == bridgeRowArg + !bridgeValueFirst)
                     {
-                        impLoadArg(bridgePhysicalRowArg + 2, opcodeOffs + sz + 1);
+                        impLoadArg(bridgeBoundValue ? 0 : bridgePhysicalRowArg + 2, opcodeOffs + sz + 1);
                         break;
                     }
                     if (bridgeHasSecondRef && lclNum == bridgeRowArg + 1)
@@ -8339,7 +8341,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                     logicalRef = &bridgeArgument;
                     goto LOAD_LOGICAL_REF;
                 }
-                impLoadArg(lclNum, opcodeOffs + sz + 1);
+                impLoadArg(isSoaBridge && bridgeHasReceiver && bridgeDummyReceiver ? bridgePhysicalRowArg + 2 : lclNum,
+                           opcodeOffs + sz + 1);
                 break;
 
             case CEE_LDLOC:
@@ -8425,7 +8428,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                                     else if (bridgeHasReceiver && load.number == 0)
                                         valueLocal = compMapILargNum(0);
                                     else if (bridgeHasValueArg && load.number == bridgeRowArg + !bridgeValueFirst)
-                                        valueLocal = compMapILargNum(bridgePhysicalRowArg + 2);
+                                        valueLocal = compMapILargNum(bridgeBoundValue ? 0 : bridgePhysicalRowArg + 2);
                                 }
                                 else if (load.number < info.compMethodInfo->locals.numArgs)
                                 {

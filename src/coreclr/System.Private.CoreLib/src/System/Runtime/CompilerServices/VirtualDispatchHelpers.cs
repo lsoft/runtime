@@ -77,8 +77,8 @@ internal static unsafe partial class VirtualDispatchHelpers
         resultIndex = index;
         for (int i = 0; i < entries.Length; i++)
         {
-            var call = (delegate* managed<object, T[], nint, out nint, T[]>)entries[i];
-            result = call(targets[i].Target ?? targets[i], array, index, out resultIndex);
+            var call = (delegate* managed<object?, T[], nint, out nint, T[]>)entries[i];
+            result = call(targets[i].SoaRowDelegateReceiver, array, index, out resultIndex);
         }
         return result;
     }
