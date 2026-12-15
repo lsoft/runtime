@@ -3981,10 +3981,9 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 if (jitType == CORINFO_TYPE_VALUECLASS && !IsAot() &&
                     (info.compCompHnd->getClassAttribs(elemHnd) & CORINFO_FLG_SOA_PROTOTYPE) != 0)
                 {
-                    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA raw array operand"));
-                    impPopStack();
-                    retNode = gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr);
-                    break;
+                    // A marked element type can also back an ordinary array when the experiment
+                    // is disabled. The managed implementation checks the actual array layout.
+                    return nullptr;
                 }
 
                 array = impPopStack().val;

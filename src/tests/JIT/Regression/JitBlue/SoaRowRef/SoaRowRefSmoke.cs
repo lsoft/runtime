@@ -1,5 +1,8 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace SoaPrototype
 {
@@ -174,7 +177,13 @@ internal static class SoaRowRefSmoke
         CheckVirtualRefLoopCache(initial);
         CheckInPlaceSort(args.Length == 0);
         CheckSortOverloads();
+        CheckSoaAttributeValidation();
         CheckCoreLibSpan(args.Length == 0);
+        CheckArrayDataViews(args.Length == 0);
+        CheckArrayAndListCopy();
+        CheckArrayInitialize();
+        if (args.Length == 0)
+            CheckColumnMetadata();
 #if SOA_STRIDED_ACCESS
         CheckMetadataStrides();
 #endif
@@ -2301,6 +2310,234 @@ internal static class SoaRowRefSmoke
         Ticket[] rows = new Ticket[4];
         rows[2] = MakeSortTicket(2);
         return rows.AsSpan(1, 3).Slice(1, 1);
+    }
+
+#pragma warning disable CS0649 // These fields are used only by the type loader.
+    private sealed class InvalidSoaClass
+    {
+        [SoaPrototype.Soa] public long Cost;
+    }
+
+    private struct InvalidSoaStatic
+    {
+        [SoaPrototype.Soa] public static long Cost;
+    }
+
+    private struct InvalidSoaFieldType
+    {
+        [SoaPrototype.Soa] public string Cost;
+    }
+
+    private enum CostKind : int { Unset }
+
+    private struct InvalidSoaEnum
+    {
+        [SoaPrototype.Soa] public CostKind Cost;
+    }
+#pragma warning restore CS0649
+
+    private static void CheckSoaAttributeValidation()
+    {
+        Type owner = typeof(SoaRowRefSmoke);
+        foreach (string name in new[]
+                 {
+                     nameof(InvalidSoaClass), nameof(InvalidSoaStatic), nameof(InvalidSoaFieldType),
+                     nameof(InvalidSoaEnum),
+                 })
+        {
+            try
+            {
+                owner.Assembly.GetType(owner.FullName + "+" + name, throwOnError: true);
+                throw new Exception("Type loader accepted an invalid SoA field on " + name);
+            }
+            catch (TypeLoadException)
+            {
+            }
+        }
+    }
+
+    private struct ColumnMetadataRow
+    {
+        public int Id;
+        [SoaPrototype.Soa] private long _cost;
+        [SoaPrototype.Soa] private decimal _tax;
+
+        public ColumnMetadataRow(int id, long cost, decimal tax) => (Id, _cost, _tax) = (id, cost, tax);
+        public readonly long Cost => _cost;
+        public readonly decimal Tax => _tax;
+    }
+
+    private delegate Span<T> ColumnByIndex<T>(Array array, int index) where T : unmanaged;
+    private delegate Span<T> ColumnByName<T>(Array array, string name) where T : unmanaged;
+
+    private static void CheckColumnMetadata()
+    {
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var byIndex = typeof(Array).GetMethod("GetSoaPrototypeColumn", flags);
+        var byName = typeof(Array).GetMethod("GetSoaPrototypeColumnByField", flags);
+        var costs = byIndex.MakeGenericMethod(typeof(long)).CreateDelegate<ColumnByIndex<long>>();
+        var taxes = byName.MakeGenericMethod(typeof(decimal)).CreateDelegate<ColumnByName<decimal>>();
+        ColumnMetadataRow[] rows = [new(1, 11, 0.25m), new(2, 22, 0.50m)];
+
+        costs(rows, 0)[1] = 33;
+        taxes(rows, "_tax")[1] = 0.75m;
+        var copy = new ColumnMetadataRow[2];
+        Array.Copy(rows, 1, copy, 0, 1);
+        var row = (ColumnMetadataRow)((Array)copy).GetValue(0);
+        if (row.Id != 2 || row.Cost != 33 || row.Tax != 0.75m)
+            throw new Exception("Native column metadata lost a private field or changed its ordering");
+
+        try
+        {
+            costs(rows, 1);
+            throw new Exception("A SoA column accepted the wrong field type");
+        }
+        catch (ArgumentException)
+        {
+        }
+    }
+
+    private static void CheckArrayAndListCopy()
+    {
+        Ticket first = MakeSortTicket(1);
+        Ticket second = MakeSortTicket(2);
+        Ticket[] rows = [first, second, default];
+        object[] boxed = ["prefix", "empty", "empty", "suffix"];
+        Array.Copy(rows, 0, boxed, 1, 2);
+        if (!Matches((Ticket)boxed[1], first) || !Matches((Ticket)boxed[2], second) ||
+            (string)boxed[0] != "prefix" || (string)boxed[3] != "suffix")
+            throw new Exception("Array.Copy did not box the requested rows");
+
+        IFareRow[] interfaces = new IFareRow[2];
+        rows.CopyTo(boxed, 0);
+        Array.Copy(rows, interfaces, 2);
+        Array.Copy(interfaces, 0, rows, 1, 2);
+        if (!Matches(rows[0], first) || !Matches(rows[1], first) || !Matches(rows[2], second))
+            throw new Exception("Array.Copy did not round-trip through an interface array");
+
+        Array ordinary = Array.CreateInstance(typeof(Ticket), [3], [-2]);
+        Array.ConstrainedCopy(rows, 1, ordinary, -2, 2);
+        Array.ConstrainedCopy(ordinary, -2, rows, 0, 2);
+        if (!Matches(rows[0], first) || !Matches(rows[1], second) ||
+            !Matches((Ticket)ordinary.GetValue(-2), first) || !Matches((Ticket)ordinary.GetValue(-1), second))
+            throw new Exception("Array.ConstrainedCopy failed between vector and nonzero-based arrays");
+
+        foreach (object invalid in new object[] { null, "wrong type" })
+        {
+            rows[0] = default;
+            rows[1] = second;
+            try
+            {
+                Array.Copy(new object[] { first, invalid }, rows, 2);
+                throw new Exception("Array.Copy accepted an invalid unboxing conversion");
+            }
+            catch (InvalidCastException)
+            {
+                if (!Matches(rows[0], first) || !Matches(rows[1], second))
+                    throw new Exception("Array.Copy did not preserve the expected partial update");
+            }
+        }
+
+        try
+        {
+            Array.ConstrainedCopy(new object[] { second }, 0, rows, 0, 1);
+            throw new Exception("Array.ConstrainedCopy accepted an unboxing conversion");
+        }
+        catch (ArrayTypeMismatchException)
+        {
+            if (!Matches(rows[0], first))
+                throw new Exception("Array.ConstrainedCopy wrote a row before rejecting the conversion");
+        }
+
+        var list = new List<Ticket> { first, second };
+        ((ICollection)list).CopyTo(boxed, 1);
+        if (!Matches((Ticket)boxed[1], first) || !Matches((Ticket)boxed[2], second))
+            throw new Exception("ICollection.CopyTo did not box the list's rows");
+        list.InsertRange(1, list);
+        list.RemoveRange(0, 1);
+        list.TrimExcess();
+        Ticket[] remaining = list.GetRange(0, 3).ToArray();
+        if (!Matches(remaining[0], first) || !Matches(remaining[1], second) || !Matches(remaining[2], second))
+            throw new Exception("List range operations lost a field during in-place or backing-array copies");
+    }
+
+    private struct InitializedSoaRow
+    {
+        internal static InitializedSoaRow[] Active;
+        internal static int Index;
+        internal static long Observed;
+
+        internal long Id;
+        [SoaPrototype.Soa] internal long Cost;
+
+        public InitializedSoaRow()
+        {
+            Id = Index + 1;
+            Cost = 100 + Id;
+            Observed = Active[Index].Cost;
+            if (Index++ == 1)
+                throw new InvalidOperationException();
+        }
+    }
+
+    private static void CheckArrayInitialize()
+    {
+        var rows = new InitializedSoaRow[3];
+        InitializedSoaRow.Active = rows;
+        InitializedSoaRow.Index = 0;
+        try
+        {
+            rows.Initialize();
+            throw new Exception("Array.Initialize did not propagate the constructor exception");
+        }
+        catch (InvalidOperationException)
+        {
+            if (InitializedSoaRow.Observed != 102 ||
+                rows[0].Id != 1 || rows[0].Cost != 101 ||
+                rows[1].Id != 2 || rows[1].Cost != 102 ||
+                rows[2].Id != 0 || rows[2].Cost != 0)
+                throw new Exception("Array.Initialize did not construct the live rows in order");
+        }
+        finally
+        {
+            InitializedSoaRow.Active = null;
+        }
+    }
+
+    private static void CheckArrayDataViews(bool expectSoa)
+    {
+        Ticket first = MakeSortTicket(1);
+        Ticket second = MakeSortTicket(2);
+        Ticket third = MakeSortTicket(3);
+        Ticket[] rows = [first, second, third];
+
+        Array.Reverse<Ticket>(rows, 1, 2);
+        if (!Matches(rows[0], first) || !Matches(rows[1], third) || !Matches(rows[2], second))
+            throw new Exception("Array.Reverse changed a row outside the range or lost a field");
+
+        Array.Fill(rows, second, 1, 1);
+        if (!Matches(rows[0], first) || !Matches(rows[1], second) || !Matches(rows[2], second))
+            throw new Exception("Array.Fill changed a row outside the range or lost a field");
+
+        var list = new List<Ticket>(4) { first, second, third };
+        list.Reverse();
+        Span<Ticket> view = CollectionsMarshal.AsSpan(list);
+        if (view.Length != 3 || !Matches(view[0], third) || !Matches(view[1], second) || !Matches(view[2], first))
+            throw new Exception("CollectionsMarshal.AsSpan exposed the wrong rows after List.Reverse");
+        view[1] = third;
+        if (!Matches(list[1], third))
+            throw new Exception("CollectionsMarshal.AsSpan did not write through to the list");
+
+        try
+        {
+            ref Ticket raw = ref MemoryMarshal.GetArrayDataReference(rows);
+            if (expectSoa || !Matches(raw, first))
+                throw new Exception("MemoryMarshal.GetArrayDataReference returned an unexpected row");
+        }
+        catch (PlatformNotSupportedException) when (expectSoa)
+        {
+        }
     }
 
     private static void CheckCoreLibSpan(bool expectSoa)

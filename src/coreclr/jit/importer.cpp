@@ -9271,7 +9271,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                     }
 
                     CORINFO_CALL_INFO bridge;
-                    CORINFO_CLASS_HANDLE bridgeElement;
+                    CORINFO_CLASS_HANDLE bridgeElement = nullptr;
                     const BYTE* bridgeCall = next;
                     unsigned valueLocal = BAD_VAR_NUM;
                     bool useBridge = impGetSoaRefBridge(bridgeCall, codeEndp, &bridgeElement, &bridge) &&
@@ -14306,6 +14306,21 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                 _impResolveToken(CORINFO_TOKENKIND_Class);
 
                 JITDUMP(" %08X", resolvedToken.token);
+
+                const SoaRefOperand* destination = impStackTop().seTypeInfo.GetSoaRefOperand();
+                if ((destination != nullptr) && (destination->elementClass == resolvedToken.hClass))
+                {
+                    impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA row initialization"));
+                    impPopStack();
+                    unsigned zero = lvaGrabTemp(true DEBUGARG("SoA zero row"));
+                    lvaSetStruct(zero, destination->elementClass, false);
+                    impAppendTree(gtNewStoreLclVarNode(zero, gtNewIconNode(0)), CHECK_SPILL_ALL, impCurStmtDI);
+                    const unsigned flags = info.compCompHnd->getClassAttribs(destination->elementClass);
+                    impSoaArrayAccess(destination->elementClass, flags, gtNewLclvNode(destination->array, TYP_REF),
+                                      gtNewLclvNode(destination->index, TYP_I_IMPL), gtNewLclvNode(zero, TYP_STRUCT),
+                                      destination->raw);
+                    break;
+                }
 
                 ClassLayout* layout;
                 lclTyp = TypeHandleToVarType(resolvedToken.hClass, &layout);

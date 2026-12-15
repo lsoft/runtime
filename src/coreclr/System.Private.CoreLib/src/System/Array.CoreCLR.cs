@@ -444,7 +444,16 @@ namespace System
 
             ArrayInitializeCache cache = arrayType.GetOrCreateCacheEntry<ArrayInitializeCache>();
 
-            delegate*<ref byte, void> constructorFtn = cache.ConstructorEntrypoint;
+            if (pArrayMT->IsSoaPrototypeArray)
+            {
+                // The constructor's receiver is the live row, including while the constructor runs.
+                var initializeRow = (delegate*<Array, nint, ref byte, void>)cache.ConstructorEntrypoint;
+                for (int i = 0; i < Length; i++)
+                    initializeRow(this, i, ref Unsafe.NullRef<byte>());
+                return;
+            }
+
+            var constructorFtn = (delegate*<ref byte, void>)cache.ConstructorEntrypoint;
             ref byte arrayRef = ref MemoryMarshal.GetArrayDataReference(this);
             nuint elementSize = pArrayMT->ComponentSize;
 
@@ -475,15 +484,30 @@ namespace System
             }
         }
 
+        private static unsafe void CopyBetweenSoaAndOrdinary(Array soa, int soaIndex, Array ordinary, int ordinaryIndex, int length, bool store)
+        {
+            SoaPrototypeSegment[] segments = soa.GetSoaPrototypeFieldLayout().Segments;
+            nuint rowSize = RuntimeHelpers.GetMethodTable(ordinary)->ComponentSize;
+            ref byte row = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(ordinary), (nuint)(uint)ordinaryIndex * rowSize);
+            for (int i = 0; i < length; i++)
+            {
+                soa.MoveSoaPrototypeValue(segments, soaIndex + i, ref row, store);
+                row = ref Unsafe.AddByteOffset(ref row, rowSize);
+            }
+        }
+
         private static ref byte GetSoaPrototypeSegment(Array array, SoaPrototypeSegment segment, int index)
         {
             nuint offset = array.NativeLength * segment.Offset + (nuint)(uint)index * segment.Width;
             return ref Unsafe.AddByteOffset(ref Unsafe.As<RawArrayData>(array).Data, offset);
         }
 
-        private void MoveSoaPrototypeValue(int index, ref byte value, bool store)
+        private void MoveSoaPrototypeValue(int index, ref byte value, bool store) =>
+            MoveSoaPrototypeValue(GetSoaPrototypeFieldLayout().Segments, index, ref value, store);
+
+        private void MoveSoaPrototypeValue(SoaPrototypeSegment[] segments, int index, ref byte value, bool store)
         {
-            foreach (var segment in GetSoaPrototypeFieldLayout().Segments)
+            foreach (var segment in segments)
             {
                 ref byte data = ref GetSoaPrototypeSegment(this, segment, index);
                 ref byte rowBytes = ref Unsafe.Add(ref value, segment.Offset);
@@ -497,38 +521,42 @@ namespace System
         private SoaPrototypeFieldLayout GetSoaPrototypeFieldLayout() =>
             ((RuntimeType)GetType()).GetOrCreateCacheEntry<SoaPrototypeFieldLayout>();
 
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "Array_GetNextSoaColumn")]
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        private static partial int GetNextSoaColumn(QCallTypeHandle arrayType, ref int fieldIndex, out uint offset,
+                                                    out uint width, StringHandleOnStack name, ObjectHandleOnStack type);
+
         internal readonly record struct SoaPrototypeSegment(uint Offset, uint Width);
 
         internal sealed class SoaPrototypeFieldLayout(
-            (FieldInfo Field, SoaPrototypeSegment Segment)[] columns,
+            (string Name, RuntimeType Type, SoaPrototypeSegment Segment)[] columns,
             SoaPrototypeSegment[] segments) : RuntimeType.IGenericCacheEntry<SoaPrototypeFieldLayout>
         {
-            internal (FieldInfo Field, SoaPrototypeSegment Segment)[] Columns { get; } = columns;
+            internal (string Name, RuntimeType Type, SoaPrototypeSegment Segment)[] Columns { get; } = columns;
             internal SoaPrototypeSegment[] Segments { get; } = segments;
 
             public static unsafe SoaPrototypeFieldLayout Create(RuntimeType arrayType)
             {
-                var columns = new List<(FieldInfo Field, SoaPrototypeSegment Segment)>();
-                foreach (FieldInfo field in arrayType.GetElementType()!.GetFields(
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                var columns = new List<(string Name, RuntimeType Type, SoaPrototypeSegment Segment)>();
+                int fieldIndex = 0;
+                while (true)
                 {
-                    foreach (CustomAttributeData attribute in field.GetCustomAttributesData())
+                    string? name = null;
+                    RuntimeType? type = null;
+                    if (GetNextSoaColumn(new QCallTypeHandle(ref arrayType), ref fieldIndex, out uint offset, out uint width,
+                                         new StringHandleOnStack(ref name), ObjectHandleOnStack.Create(ref type)) == 0)
                     {
-                        if (attribute.AttributeType.FullName != "SoaPrototype.SoaAttribute")
-                            continue;
-
-                        uint offset = (uint)RuntimeFieldHandle.GetInstanceFieldOffset((RtFieldInfo)field);
-                        uint width = ((RuntimeType)field.FieldType).GetNativeTypeHandle()
-                            .AsMethodTable()->GetNumInstanceFieldBytes();
-                        columns.Add((field, new(offset, width)));
                         break;
                     }
+
+                    Debug.Assert(name != null && type != null);
+                    columns.Add((name, type, new(offset, width)));
                 }
 
                 columns.Sort(static (left, right) => left.Segment.Offset.CompareTo(right.Segment.Offset));
                 var segments = new List<SoaPrototypeSegment>();
                 uint end = 0;
-                foreach (var (_, column) in columns)
+                foreach (var (_, _, column) in columns)
                 {
                     if (column.Offset > end)
                         segments.Add(new(end, column.Offset - end));
@@ -559,8 +587,8 @@ namespace System
             var columns = array.GetSoaPrototypeFieldLayout().Columns;
             if ((uint)column >= (uint)columns.Length)
                 throw new ArgumentOutOfRangeException(nameof(column));
-            var (field, segment) = columns[column];
-            if (typeof(T) != field.FieldType)
+            var (_, fieldType, segment) = columns[column];
+            if (typeof(T) != fieldType)
                 throw new ArgumentException("The requested type does not match the field type.");
 
             ref byte start = ref GetSoaPrototypeSegment(array, segment, 0);
@@ -577,7 +605,7 @@ namespace System
             var columns = array.GetSoaPrototypeFieldLayout().Columns;
             for (int i = 0; i < columns.Length; i++)
             {
-                if (columns[i].Field.Name == fieldName)
+                if (columns[i].Name == fieldName)
                     return GetSoaPrototypeColumn<T>(array, i);
             }
 
@@ -586,13 +614,13 @@ namespace System
 
         internal sealed unsafe partial class ArrayInitializeCache : RuntimeType.IGenericCacheEntry<ArrayInitializeCache>
         {
-            internal readonly delegate*<ref byte, void> ConstructorEntrypoint;
+            internal readonly nint ConstructorEntrypoint;
 
             [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
             [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "Array_GetElementConstructorEntrypoint")]
-            private static partial delegate*<ref byte, void> GetElementConstructorEntrypoint(QCallTypeHandle arrayType);
+            private static partial nint GetElementConstructorEntrypoint(QCallTypeHandle arrayType);
 
-            private ArrayInitializeCache(delegate*<ref byte, void> constructorEntrypoint)
+            private ArrayInitializeCache(nint constructorEntrypoint)
             {
                 ConstructorEntrypoint = constructorEntrypoint;
             }

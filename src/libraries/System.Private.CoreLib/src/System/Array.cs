@@ -496,11 +496,8 @@ namespace System
 #if CORECLR
             MethodTable* sourceType = RuntimeHelpers.GetMethodTable(sourceArray);
             MethodTable* destinationType = RuntimeHelpers.GetMethodTable(destinationArray);
-            if (sourceType->IsSoaPrototypeArray || destinationType->IsSoaPrototypeArray)
+            if (sourceType->IsSoaPrototypeArray && MethodTable.AreSameType(sourceType, destinationType))
             {
-                if (!MethodTable.AreSameType(sourceType, destinationType))
-                    throw new PlatformNotSupportedException();
-
                 CopySoaPrototype(sourceArray, sourceIndex, destinationArray, destinationIndex, length);
                 return;
             }
@@ -511,6 +508,17 @@ namespace System
             if (sourceArray.GetType() == destinationArray.GetType()
                 || (assignType = CanAssignArrayType(sourceArray, destinationArray)) == ArrayAssignType.SimpleCopy)
             {
+#if CORECLR
+                if (sourceType->IsSoaPrototypeArray || destinationType->IsSoaPrototypeArray)
+                {
+                    bool sourceIsSoa = sourceType->IsSoaPrototypeArray;
+                    CopyBetweenSoaAndOrdinary(
+                        sourceIsSoa ? sourceArray : destinationArray, sourceIsSoa ? sourceIndex : destinationIndex,
+                        sourceIsSoa ? destinationArray : sourceArray, sourceIsSoa ? destinationIndex : sourceIndex,
+                        length, store: !sourceIsSoa);
+                    return;
+                }
+#endif
                 MethodTable* pMT = RuntimeHelpers.GetMethodTable(sourceArray);
 
                 nuint elementSize = (nuint)pMT->ComponentSize;
@@ -589,6 +597,21 @@ namespace System
             Debug.Assert(!sourceArray.ElementMethodTable->IsValueType);
             Debug.Assert(pDestMT->IsValueType);
 
+#if CORECLR
+            if (pDestArrayMT->IsSoaPrototypeArray)
+            {
+                for (int i = 0; i < length; i++)
+                {
+                    object? obj = sourceArray.InternalGetValue(sourceIndex + i);
+                    if (obj is null || RuntimeHelpers.GetMethodTable(obj) != pDestMT)
+                        throw new InvalidCastException(SR.InvalidCast_DownCastArrayElement);
+
+                    destinationArray.MoveSoaPrototypeValue(destinationIndex + i, ref obj.GetRawData(), store: true);
+                }
+                GC.KeepAlive(destinationArray);
+                return;
+            }
+#endif
             nuint destSize = pDestArrayMT->ComponentSize;
             ref object? srcData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(sourceArray)), sourceIndex);
             ref byte destData = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(destinationArray), (nuint)destinationIndex * destSize);
@@ -634,9 +657,18 @@ namespace System
             Debug.Assert(pSrcMT->IsValueType);
             Debug.Assert(!destinationArray.ElementMethodTable->IsValueType);
 
+            ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destinationArray)), destinationIndex);
+
+#if CORECLR
+            if (pSrcArrayMT->IsSoaPrototypeArray)
+            {
+                for (int i = 0; i < length; i++)
+                    Unsafe.Add(ref destData, i) = sourceArray.InternalGetValue(sourceIndex + i);
+                return;
+            }
+#endif
             nuint srcSize = pSrcArrayMT->ComponentSize;
             ref byte srcData = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(sourceArray), (nuint)sourceIndex * srcSize);
-            ref object? destData = ref Unsafe.Add(ref Unsafe.As<byte, object?>(ref MemoryMarshal.GetArrayDataReference(destinationArray)), destinationIndex);
 
             for (int i = 0; i < length; i++)
             {
@@ -1590,8 +1622,7 @@ namespace System
             }
             else
             {
-                ref T first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), (nint)(uint)startIndex);
-                new Span<T>(ref first, count).Fill(value);
+                MemoryMarshal.GetArrayDataSpan(array, startIndex, count).Fill(value);
             }
         }
 
@@ -2378,7 +2409,7 @@ namespace System
             if (array == null)
                 ThrowHelper.ThrowArgumentNullException(ExceptionArgument.array);
             if (array.Length > 1)
-                SpanHelpers.Reverse(ref MemoryMarshal.GetArrayDataReference(array), (nuint)array.Length);
+                ReverseUnchecked(array, 0, array.Length);
         }
 
         public static void Reverse<T>(T[] array, int index, int length)
@@ -2395,6 +2426,19 @@ namespace System
             if (length <= 1)
                 return;
 
+            ReverseUnchecked(array, index, length);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ReverseUnchecked<T>(T[] array, int index, int length)
+        {
+#if CORECLR
+            if (HasSoaLayout(array))
+            {
+                new Span<T>(array, index, length, soa: true).Reverse();
+                return;
+            }
+#endif
             SpanHelpers.Reverse(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), index), (nuint)length);
         }
 
