@@ -7071,7 +7071,8 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     return true;
 }
 
-bool Compiler::impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots, unsigned stackSkip)
+bool Compiler::impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots, unsigned stackSkip,
+                                           bool allowNoRow)
 {
     const unsigned count = sig->numArgs;
     if (impStackHeight() < count + stackSkip || sig->hasThis() || sig->getCallConv() != CORINFO_CALLCONV_DEFAULT)
@@ -7102,7 +7103,17 @@ bool Compiler::impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlo
             return false;
         slots[i] = {i, element, structClass, type};
     }
-    return hasRow;
+    return hasRow || allowNoRow;
+}
+
+CORINFO_CLASS_HANDLE Compiler::impSoaResultElement(const CORINFO_SIG_INFO& sig)
+{
+    CORINFO_CLASS_HANDLE element = nullptr;
+    if (sig.retType == CORINFO_TYPE_BYREF && sig.retTypeSigClass != nullptr &&
+        info.compCompHnd->getChildType(sig.retTypeSigClass, &element) == CORINFO_TYPE_VALUECLASS &&
+        (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) != 0)
+        return element;
+    return nullptr;
 }
 
 void Compiler::impEmitResolvedSoaList(const CORINFO_SIG_INFO& sig, const SoaArgumentSlot* slots,
@@ -7113,10 +7124,8 @@ void Compiler::impEmitResolvedSoaList(const CORINFO_SIG_INFO& sig, const SoaArgu
         gtNewIconNode(lookupKind, TYP_I_IMPL));
     const unsigned target = lvaGrabTemp(true DEBUGARG("Resolved SoA argument list target"));
     impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
-    CORINFO_CLASS_HANDLE resultElement = nullptr;
-    const bool returnsRow = sig.retType == CORINFO_TYPE_BYREF && sig.retTypeSigClass != nullptr &&
-        info.compCompHnd->getChildType(sig.retTypeSigClass, &resultElement) == CORINFO_TYPE_VALUECLASS &&
-        (info.compCompHnd->getClassAttribs(resultElement) & CORINFO_FLG_SOA_PROTOTYPE) != 0;
+    CORINFO_CLASS_HANDLE resultElement = impSoaResultElement(sig);
+    const bool returnsRow = resultElement != nullptr;
     const var_types result = returnsRow ? TYP_REF : JITtype2varType(sig.retType);
     GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), result, impCurStmtDI);
     impPushSoaCallArguments(call, slots, sig.numArgs);
@@ -7152,14 +7161,17 @@ bool Compiler::impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary
 
 bool Compiler::impConsumeSoaCalli(mdToken token)
 {
-    if (compIsForInlining() || (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0 || impStackHeight() < 2 ||
+    if (compIsForInlining() || impStackHeight() == 0 ||
         !impStackTop().val->TypeIs(TYP_I_IMPL))
         return false;
 
     CORINFO_SIG_INFO sig;
     eeGetSig(token, info.compScopeHnd, impTokenLookupContextHandle, &sig);
+    const bool returnsRow = impSoaResultElement(sig) != nullptr;
+    if (!returnsRow && (optMethodFlags & OMF_HAS_SOA_STACK_REF) == 0)
+        return false;
     auto* slots = new (this, CMK_ImpStack) SoaArgumentSlot[sig.numArgs];
-    if (!impDecodeSoaSourceArguments(&sig, slots, 1))
+    if (!impDecodeSoaSourceArguments(&sig, slots, 1, returnsRow))
         return false;
 
     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("Managed SoA indirect call operands"));
@@ -7735,6 +7747,22 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                                 CORINFO_CALL_INFO ordinary;
                                 allowsMixedResult = impGetMixedSoaOrdinaryCall(code - 1, bridge, &ordinary);
                             }
+                        }
+                    }
+                }
+                if (hasByrefLocals && opcode == CEE_CALLI)
+                {
+                    unsigned followingSize = 0;
+                    const unsigned dest = GetSoaRefLocalStore(code + size, end, &followingSize);
+                    if (dest < localCount && lvaGetDesc(info.compArgsCount + dest)->TypeIs(TYP_BYREF) &&
+                        !lvaGetDesc(info.compArgsCount + dest)->lvPinned)
+                    {
+                        CORINFO_SIG_INFO sig;
+                        eeGetSig(getU4LittleEndian(code), info.compScopeHnd, impTokenLookupContextHandle, &sig);
+                        if (!sig.hasThis() && sig.getCallConv() == CORINFO_CALLCONV_DEFAULT)
+                        {
+                            candidate = impSoaResultElement(sig);
+                            allowsMixedResult = candidate != nullptr;
                         }
                     }
                 }

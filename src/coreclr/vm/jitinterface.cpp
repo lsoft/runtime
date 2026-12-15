@@ -4959,28 +4959,34 @@ static bool IsSoaRefValueArg(TypeHandle type)
            (kind >= ELEMENT_TYPE_BOOLEAN && kind <= ELEMENT_TYPE_R8) || kind == ELEMENT_TYPE_I || kind == ELEMENT_TYPE_U;
 }
 
-static bool IsSoaRefArrayGetter(MethodDesc* method)
+static TypeHandle GetSoaArgumentElement(TypeHandle argument);
+
+static TypeHandle GetSoaValueReceiver(MethodDesc* method)
+{
+    MethodTable* owner = method->GetMethodTable();
+    return !method->IsStatic() && owner->IsValueType() && owner->GetSoaPrototypeElementShape() != 0
+        ? TypeHandle(owner)
+        : TypeHandle();
+}
+
+static bool IsSoaRefGetter(MethodDesc* method)
 {
     STANDARD_VM_CONTRACT;
     // CoreLib has accessors whose contracts explicitly require contiguous storage.
-    if (!method->IsStatic() || method->GetModule()->IsSystem())
+    if (method->GetModule()->IsSystem())
         return false;
 
     MetaSig sig(method);
     TypeHandle result = sig.GetRetTypeHandleThrowing();
-    if (!result.IsByRef())
+    if (GetSoaArgumentElement(result).IsNull())
         return false;
-    TypeHandle element = result.GetTypeParam();
-    bool hasBackingArray = false;
     while (sig.NextArg() != ELEMENT_TYPE_END)
     {
         TypeHandle arg = sig.GetLastTypeHandleThrowing();
-        if (!IsSoaRefValueArg(arg))
+        if (!GetSoaArgumentElement(arg).IsNull())
             return false;
-        hasBackingArray |= arg.IsArray() && arg.GetSignatureCorElementType() == ELEMENT_TYPE_SZARRAY &&
-                           arg.GetArrayElementTypeHandle() == element;
     }
-    return hasBackingArray;
+    return true;
 }
 
 static TypeHandle GetSoaArgumentElement(TypeHandle argument)
@@ -5001,7 +5007,7 @@ static bool IsSoaStructArgument(TypeHandle argument)
 
 static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
 {
-    if (sig.NumFixedArgs() > 2 || IsSoaRefArrayGetter(method))
+    if (sig.NumFixedArgs() > 2 || IsSoaRefGetter(method) || !GetSoaValueReceiver(method).IsNull())
         return true;
     if (sig.NumFixedArgs() == 0)
         return false;
@@ -5070,22 +5076,23 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     }
     const bool abstractDeclaration = dispatchDeclaration && method->IsAbstract() && method->IsVtableMethod();
     const bool delegateDeclaration = dispatchDeclaration && IsSoaRefDelegateDeclaration(method);
+    const TypeHandle valueReceiver = GetSoaValueReceiver(method);
     if ((!method->IsIL() && !abstractDeclaration && !delegateDeclaration) ||
         method->ContainsGenericVariables() ||
         (!exactSharedEntry &&
          (method->IsSharedByGenericInstantiations() || method->IsWrapperStub() || method->RequiresInstArg())) ||
         method->IsSynchronized() || method->IsClassConstructor() ||
-        (!method->IsStatic() && (method->GetMethodTable()->IsValueType() ||
+        (!method->IsStatic() && ((method->GetMethodTable()->IsValueType() && valueReceiver.IsNull()) ||
                                 (!dispatchDeclaration && method->GetMethodTable()->IsInterface()))) ||
         method->GetModule() != method->GetLoaderModule())
         return TypeHandle();
 
     MetaSig sig(method);
-    if (sig.NumFixedArgs() < 1 || sig.IsVarArg())
+    if (sig.IsVarArg())
         return TypeHandle();
 
     TypeHandle result = sig.GetRetTypeHandleThrowing();
-    const bool arrayGetter = result.IsByRef() && IsSoaRefArrayGetter(method);
+    const bool refGetter = result.IsByRef() && IsSoaRefGetter(method);
     if (UsesSoaArgumentList(method, sig))
     {
         TypeHandle resultElement = GetSoaArgumentElement(result);
@@ -5097,8 +5104,9 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         if (!delegateDeclaration &&
             ((!dispatchDeclaration || !method->IsVtableMethod()) && method->GetILHeader() == nullptr))
             return TypeHandle();
-        TypeHandle firstElement;
-        unsigned slots = sig.NumFixedArgs() + !method->IsStatic() + (refResult ? 2 : 0);
+        TypeHandle firstElement = valueReceiver;
+        unsigned slots = sig.NumFixedArgs() + !method->IsStatic() + (refResult ? 2 : 0) +
+                         (valueReceiver.IsNull() ? 0 : 2);
         while (sig.NextArg() != ELEMENT_TYPE_END)
         {
             TypeHandle arg = sig.GetLastTypeHandleThrowing();
@@ -5116,10 +5124,12 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
         }
         if (returnsRef != nullptr)
             *returnsRef = refResult;
-        return slots <= UINT16_MAX && (arrayGetter || !firstElement.IsNull())
+        return slots <= UINT16_MAX && (refGetter || !firstElement.IsNull())
                    ? (refResult ? resultElement : firstElement)
                    : TypeHandle();
     }
+    if (sig.NumFixedArgs() == 0)
+        return TypeHandle();
     sig.NextArg();
     TypeHandle argument = sig.GetLastTypeHandleThrowing();
     TypeHandle extra;
@@ -5212,7 +5222,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
         return found;
 
     TypeHandle array = ClassLoader::LoadArrayTypeThrowing(element);
-    const bool hasReceiver = !original->IsStatic() && !IsSoaRefDelegateDeclaration(original);
+    const TypeHandle valueReceiver = GetSoaValueReceiver(original);
+    const bool hasReceiver = !original->IsStatic() && valueReceiver.IsNull() && !IsSoaRefDelegateDeclaration(original);
     const bool trailingReceiver = hasReceiver && delegateReceiver;
     TypeHandle extraArg;
     bool boundValue = false;
@@ -5235,7 +5246,8 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     if (generalArgs)
     {
         MetaSig count(original);
-        slotCount = count.NumFixedArgs() + hasReceiver + delegateReceiver + (returnsRef ? 2 : 0);
+        slotCount = count.NumFixedArgs() + hasReceiver + delegateReceiver + (returnsRef ? 2 : 0) +
+                    (valueReceiver.IsNull() ? 0 : 3);
         while (count.NextArg() != ELEMENT_TYPE_END)
             if (!GetSoaArgumentElement(count.GetLastTypeHandleThrowing()).IsNull())
                 slotCount += 2;
@@ -5269,20 +5281,27 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     }
     if (generalArgs)
     {
+        auto appendRow = [&](TypeHandle elementType) {
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(ClassLoader::LoadArrayTypeThrowing(elementType).AsPtr());
+            sig.AppendElementType(ELEMENT_TYPE_I);
+            sig.AppendElementType(ELEMENT_TYPE_BYREF);
+            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            sig.AppendPointer(elementType.AsPtr());
+        };
+        if (!valueReceiver.IsNull())
+            appendRow(valueReceiver);
         while (sourceSig.NextArg() != ELEMENT_TYPE_END)
         {
             TypeHandle arg = sourceSig.GetLastTypeHandleThrowing();
             TypeHandle elementType = GetSoaArgumentElement(arg);
             if (!elementType.IsNull())
+                appendRow(elementType);
+            else
             {
                 sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-                sig.AppendPointer(ClassLoader::LoadArrayTypeThrowing(elementType).AsPtr());
-                sig.AppendElementType(ELEMENT_TYPE_I);
-                sig.AppendElementType(ELEMENT_TYPE_BYREF);
-                arg = elementType;
+                sig.AppendPointer(arg.AsPtr());
             }
-            sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-            sig.AppendPointer(arg.AsPtr());
         }
         if (returnsRef)
         {
@@ -6173,7 +6192,7 @@ void CEEInfo::getCallInfo(
                 pResult->methodFlags = CORINFO_FLG_STATIC | CORINFO_FLG_DONT_INLINE | CORINFO_FLG_SOA_ROW_REF_BRIDGE;
                 if (isDelegate)
                     pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_DELEGATE;
-                else if (!target->IsStatic())
+                else if (!target->IsStatic() && !target->GetMethodTable()->IsValueType())
                     pResult->methodFlags |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
                 pResult->nullInstanceCheck = needsNullCheck;
                 pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
@@ -7107,7 +7126,7 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
     if (MethodDesc* source = GetSoaRefStubSource(pMD))
     {
         result |= CORINFO_FLG_SOA_ROW_REF_BRIDGE;
-        if (!source->IsStatic())
+        if (!source->IsStatic() && !source->GetMethodTable()->IsValueType())
             result |= CORINFO_FLG_SOA_ROW_REF_RECEIVER;
     }
 

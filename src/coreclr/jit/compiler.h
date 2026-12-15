@@ -5897,7 +5897,9 @@ private:
     };
     unsigned impDecodeSoaArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots);
     void impPushSoaCallArguments(GenTreeCall* call, const SoaArgumentSlot* slots, unsigned count);
-    bool impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots, unsigned stackSkip);
+    bool impDecodeSoaSourceArguments(CORINFO_SIG_INFO* sig, SoaArgumentSlot* slots, unsigned stackSkip,
+                                     bool allowNoRow = false);
+    CORINFO_CLASS_HANDLE impSoaResultElement(const CORINFO_SIG_INFO& sig);
     void impEmitResolvedSoaList(const CORINFO_SIG_INFO& sig, const SoaArgumentSlot* slots, GenTree* method, unsigned lookupKind);
     bool impConsumeSoaCalli(mdToken token);
     bool impConsumeSharedSoaArgumentList(const CORINFO_CALL_INFO& ordinary, CORINFO_RESOLVED_TOKEN* token);

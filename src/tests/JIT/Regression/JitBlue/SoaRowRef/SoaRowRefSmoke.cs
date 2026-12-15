@@ -18,6 +18,19 @@ internal struct Ticket
     public long Cost;
     [SoaPrototype.Soa]
     public decimal Tax;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public Ticket AddFare(long amount)
+    {
+        Cost += amount;
+        Id++;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return this;
+    }
+
+    [System.Diagnostics.CodeAnalysis.UnscopedRef]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public ref long GetFareRef() => ref Cost;
 }
 
 internal struct SmallTicket
@@ -151,6 +164,7 @@ internal static class SoaRowRefSmoke
     {
         var initial = new Ticket { Id = 2, Date = new DateTime(2025, 1, 13), From = 3, To = 8, Cost = 11, Tax = 0.25m };
         CheckReflectionRowRefs(initial);
+        CheckInstanceMemberRefs(initial);
 #if SOA_MANAGED_CALLI
         CheckManagedFunctionPointers(initial);
 #endif
@@ -1951,6 +1965,10 @@ internal static class SoaRowRefSmoke
         CallManagedListPointer(&SelectDelegateArgument, rows, small);
         if (rows[1].Cost != initial.Cost + 8 || small[0].Cost != 21)
             throw new Exception("Managed function pointer lost an argument or a different row result type");
+        globalGetterRows = [initial];
+        CallManagedGetterPointer(&GetGlobalRow);
+        if (globalGetterRows[0].Cost != initial.Cost + 1)
+            throw new Exception("Managed function pointer getter lost its row alias");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1987,7 +2005,56 @@ internal static class SoaRowRefSmoke
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         result.Cost++;
     }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe void CallManagedGetterPointer(delegate* managed<ref Ticket> callback)
+    {
+        ref Ticket result = ref callback();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        result.Cost++;
+    }
 #endif
+
+    private static Ticket[] globalGetterRows = Array.Empty<Ticket>();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref Ticket GetGlobalRow() => ref globalGetterRows[0];
+
+    private sealed class RowSource(Ticket[] rows)
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public ref Ticket GetRow() => ref rows[0];
+    }
+
+    private static void CheckInstanceMemberRefs(Ticket initial)
+    {
+        Ticket[] rows = [initial];
+        var holder = new TicketHolder { Value = initial };
+        CallTicketMembers(rows, holder, false);
+        CallTicketMembers(rows, holder, true);
+        if (rows[0].Cost != initial.Cost + 7 || holder.Value.Cost != initial.Cost + 7 ||
+            rows[0].Id != initial.Id + 1 || holder.Value.Id != initial.Id + 1)
+            throw new Exception("Struct instance method lost its receiver alias");
+        var source = new RowSource(rows);
+        source.GetRow().Cost++;
+        globalGetterRows = rows;
+        GetGlobalRow().Cost++;
+        if (rows[0].Cost != initial.Cost + 9)
+            throw new Exception("Getter without an array parameter lost its row alias");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallTicketMembers(Ticket[] rows, TicketHolder holder, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        Ticket snapshot = row.AddFare(5);
+        ref long cost = ref row.GetFareRef();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        cost += 2;
+        if (snapshot.Id != row.Id || snapshot.Cost + 2 != row.Cost)
+            throw new Exception("Struct instance method lost its snapshot or field ref");
+    }
 
     private static void CheckReflectionRowRefs(Ticket initial)
     {
