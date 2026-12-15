@@ -657,10 +657,24 @@ internal static class SoaRowRefSmoke
                                          useLeftArray, useRightArray);
                 CallDelegateArgumentList(nullList, delegateListRows, delegateSmall, delegateListHolder,
                                          useLeftArray, useRightArray);
-                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 21 : 0) ||
-                    delegateListHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 21) ||
-                    delegateSmall[0].Cost != 30 + (useRightArray ? 4 : 0) ||
-                    delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 4))
+                ListMutation firstList = SelectDelegateArgument;
+                ListMutation instanceList = delegateReceiver.Select;
+                CallDelegateArgumentList(firstList + instanceList + boundList, delegateListRows, delegateSmall,
+                                         delegateListHolder, useLeftArray, useRightArray);
+                try
+                {
+                    ListMutation throwingList = ThrowListMutation;
+                    CallDelegateArgumentList(firstList + throwingList + boundList, delegateListRows, delegateSmall,
+                                             delegateListHolder, useLeftArray, useRightArray);
+                    throw new Exception("Multicast continued after a throwing target");
+                }
+                catch (FormatException)
+                {
+                }
+                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 42 : 0) ||
+                    delegateListHolder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 42) ||
+                    delegateSmall[0].Cost != 30 + (useRightArray ? 5 : 0) ||
+                    delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 5))
                     throw new Exception("Three-argument delegate lost a selected alias");
             }
         }
@@ -2170,6 +2184,9 @@ internal static class SoaRowRefSmoke
         row.Cost += delta;
         return ref small;
     }
+
+    private static ref SmallTicket ThrowListMutation(ref Ticket row, long delta, ref SmallTicket small) =>
+        throw new FormatException();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CallDelegateArgumentList(ListMutation callback, Ticket[] rows, SmallTicket[] small,

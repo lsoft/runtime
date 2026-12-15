@@ -77,6 +77,16 @@ internal static unsafe partial class VirtualDispatchHelpers
         return entries;
     }
 
+    private static nint[] PrepareSoaMulticast(object receiver, out object?[] receivers)
+    {
+        Delegate[] targets = ((Delegate)receiver).GetInvocationList();
+        nint[] entries = ResolveSoaRowMulticastTargets(targets);
+        receivers = new object?[targets.Length];
+        for (int i = 0; i < targets.Length; i++)
+            receivers[i] = targets[i].SoaRowDelegateReceiver;
+        return entries;
+    }
+
     private static T[] InvokeSoaRowMulticast<T>(object receiver, T[] array, nint index, out nint resultIndex)
     {
         Delegate[] targets = ((Delegate)receiver).GetInvocationList();

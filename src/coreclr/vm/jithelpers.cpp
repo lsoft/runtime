@@ -626,7 +626,19 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             objRef->GetMethodTable() != soaStatic->GetMethodTable())
             COMPlusThrow(kPlatformNotSupportedException);
 
-        if (!COMDelegate::HasSingleTarget(delegate))
+        const bool multicast = !COMDelegate::HasSingleTarget(delegate);
+        if (multicast && !individualDelegate && MetaSig(soaStatic).NumFixedArgs() > 2)
+        {
+            if (delegate->GetTarget() != objRef)
+                COMPlusThrow(kPlatformNotSupportedException);
+            GCX_PREEMP();
+            MethodDesc* dispatcher = GetOrCreateSoaMulticastBridge(declaredBridge);
+            if (dispatcher == nullptr)
+                COMPlusThrow(kPlatformNotSupportedException);
+            dispatcher->PrepareForUseAsACallTargetOfANativeImage();
+            addr = dispatcher->GetMultiCallableAddrOfCode();
+        }
+        else if (multicast)
         {
             if (individualDelegate || delegate->GetTarget() != objRef)
                 COMPlusThrow(kPlatformNotSupportedException);

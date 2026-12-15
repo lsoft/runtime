@@ -3085,7 +3085,8 @@ public:
         StubAsyncResume = 18,
 
         StubSoaRowRef = 19,
-        StubLast = 20
+        StubSoaMulticast = 20,
+        StubLast = 21
     };
 
     enum Flag : DWORD
