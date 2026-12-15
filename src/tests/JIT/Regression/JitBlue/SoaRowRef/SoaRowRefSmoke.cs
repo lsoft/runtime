@@ -29,6 +29,7 @@ internal struct SmallTicket
 internal sealed class TicketHolder
 {
     public Ticket Value;
+    public SmallTicket Small;
 }
 
 internal static class CrossTypeSoaRefCalls
@@ -266,6 +267,14 @@ internal static class SoaRowRefSmoke
 
         OrdinaryMutation first = AddThroughDelegate;
         OrdinaryMutation second = SubtractThroughDelegate;
+        Ticket[] delegateRows = [initial];
+        var delegateHolder = new TicketHolder { Value = initial };
+        if (CallMixedDelegate(delegateRows, delegateHolder, first, false) != initial.Cost + 10 ||
+            CallMixedDelegate(delegateRows, delegateHolder, second, true) != initial.Cost - 3 ||
+            CallMixedDelegate(delegateRows, delegateHolder, first, true) != initial.Cost + 7 ||
+            CallMixedDelegate(delegateRows, delegateHolder, first + second, false) != initial.Cost + 16 ||
+            delegateHolder.Value.Cost != initial.Cost + 16 || delegateRows[0].Cost != initial.Cost + 7)
+            return 74;
         if (CallSoaDelegate(cross, first, second: true) != replacement.Cost + 82 ||
             CallSoaDelegate(cross, second, second: true) != replacement.Cost + 79 ||
             CallSoaDelegate(cross, first, second: true) != replacement.Cost + 89 ||
@@ -449,6 +458,21 @@ internal static class SoaRowRefSmoke
         ChangeSelectedArrayRow(pureLeft, pureRight);
         if (pureLeft[0].Cost != initial.Cost + 100 || !Matches(pureRight[0], replacement))
             return 73;
+        foreach (bool useLeftArray in new[] { false, true })
+        {
+            foreach (bool useRightArray in new[] { false, true })
+            {
+                Ticket[] full = [initial];
+                SmallTicket[] compactRows = [new SmallTicket { Cost = 17 }];
+                var holder = new TicketHolder { Value = initial, Small = new SmallTicket { Cost = 17 } };
+                ChangeDifferentRows(full, compactRows, holder, useLeftArray, useRightArray);
+                if (full[0].Cost != initial.Cost + (useLeftArray ? 22 : 0) ||
+                    holder.Value.Cost != initial.Cost + (useLeftArray ? 0 : 22) ||
+                    compactRows[0].Cost != (useRightArray ? 20 : 17) ||
+                    holder.Small.Cost != (useRightArray ? 17 : 20))
+                    return 75;
+            }
+        }
 
         foreach (bool selectArray in new[] { false, true })
         {
@@ -1132,6 +1156,18 @@ internal static class SoaRowRefSmoke
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallMixedDelegate(Ticket[] rows, TicketHolder holder, OrdinaryMutation callback, bool useArray)
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        row = ref callback(ref row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        row.Cost++;
+        return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool CallWithValueResults(Ticket[] rows, bool second, Ticket expected)
     {
         ref Ticket row = ref rows[0];
@@ -1345,6 +1381,37 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ChangeSelectedArrayRow(Ticket[] a, Ticket[] b) =>
         SelectRow(ref a[0], ref b[0]).Cost += 100;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ChangeDifferentRows(Ticket[] full, SmallTicket[] small, TicketHolder holder,
+                                            bool useLeftArray, bool useRightArray)
+    {
+        ref Ticket left = ref holder.Value;
+        if (useLeftArray)
+            left = ref full[0];
+        ref SmallTicket right = ref holder.Small;
+        if (useRightArray)
+            right = ref small[0];
+        AddDifferentRows(ref left, ref right);
+        SelectDifferentRows(ref left, ref right).Cost += 5;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AddDifferentRows(ref Ticket left, ref SmallTicket right)
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        left.Cost += right.Cost;
+        right.Cost += 3;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref TLeft SelectDifferentRows<TLeft, TRight>(ref TLeft left, ref TRight right)
+    {
+        TRight snapshot = right;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        right = snapshot;
+        return ref left;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CallWithMixedRefs(Ticket[] rows, TicketHolder holder, bool reverse, int index)

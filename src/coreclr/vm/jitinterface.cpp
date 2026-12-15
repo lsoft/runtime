@@ -4999,7 +4999,13 @@ static TypeHandle GetSoaRefEntryElement(MethodDesc* method, bool* returnsRef = n
     {
         sig.NextArg();
         TypeHandle extra = sig.GetLastTypeHandleThrowing();
-        if (extra.IsByRef() ? extra != argument : !IsSoaRefValueArg(extra))
+        if (extra.IsByRef())
+        {
+            TypeHandle secondElement = extra.GetTypeParam();
+            if (!secondElement.IsValueType() || secondElement.AsMethodTable()->GetSoaPrototypeElementShape() == 0)
+                return TypeHandle();
+        }
+        else if (!IsSoaRefValueArg(extra))
             return TypeHandle();
     }
 
@@ -5103,14 +5109,16 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
     }
     if (hasSecondRef)
     {
+        TypeHandle secondElement = extraArg.GetTypeParam();
+        TypeHandle secondArray = ClassLoader::LoadArrayTypeThrowing(secondElement);
         sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-        sig.AppendPointer(array.AsPtr());
+        sig.AppendPointer(secondArray.AsPtr());
         sig.AppendElementType(ELEMENT_TYPE_I);
         if (mixedArgs)
         {
             sig.AppendElementType(ELEMENT_TYPE_BYREF);
             sig.AppendElementType(ELEMENT_TYPE_INTERNAL);
-            sig.AppendPointer(element.AsPtr());
+            sig.AppendPointer(secondElement.AsPtr());
         }
     }
     else if (!extraArg.IsNull())
