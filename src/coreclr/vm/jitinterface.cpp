@@ -5021,6 +5021,12 @@ static bool UsesSoaArgumentList(MethodDesc* method, MetaSig sig)
            (first.IsByRef() || IsSoaStructArgument(first) || (result.IsByRef() && result != second) || result.IsByRefLike());
 }
 
+bool IsSoaRefArgumentList(MethodDesc* method)
+{
+    STANDARD_VM_CONTRACT;
+    return UsesSoaArgumentList(method, MetaSig(method));
+}
+
 static void AddSoaRefBridgeSigFlags(MethodDesc* original, CORINFO_SIG_INFO* signature, bool forceList = false)
 {
     MetaSig sig(original);
@@ -5186,7 +5192,7 @@ MethodDesc* GetOrCreateSoaRefBridge(MethodDesc* original, bool dispatchDeclarati
 
     MetaSig sourceSig(original);
     const bool generalArgs = forceList || UsesSoaArgumentList(original, sourceSig);
-    if (generalArgs && delegateReceiver && (!original->IsStatic() || sourceSig.NumFixedArgs() < 3))
+    if (generalArgs && delegateReceiver && !original->IsStatic())
         return nullptr;
 
     LoaderAllocator* allocator = original->GetLoaderAllocator();
@@ -6158,7 +6164,8 @@ void CEEInfo::getCallInfo(
         {
             const bool mixedResult = (flags & CORINFO_CALLINFO_SOA_MIXED_RESULT) != 0;
             const bool mixedArgs = (flags & CORINFO_CALLINFO_SOA_MIXED_ARGS) != 0;
-            if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct, mixedResult, mixedArgs))
+            const bool forceList = (flags & CORINFO_CALLINFO_SOA_ARGUMENT_LIST) != 0;
+            if (MethodDesc* bridge = GetOrCreateSoaRefBridge(target, !direct, mixedResult, mixedArgs, false, false, forceList))
             {
                 const bool needsNullCheck = pResult->nullInstanceCheck;
                 *pResult = {};
@@ -6173,7 +6180,7 @@ void CEEInfo::getCallInfo(
                 pResult->kind = direct ? CORINFO_CALL : CORINFO_VIRTUALCALL_LDVIRTFTN;
                 pResult->contextHandle = direct ? nullptr : MAKE_CLASSCONTEXT(pResolvedToken->hClass);
                 getMethodSigInternal(pResult->hMethod, &pResult->sig, nullptr, SK_NOT_CALLSITE);
-                AddSoaRefBridgeSigFlags(target, &pResult->sig);
+                AddSoaRefBridgeSigFlags(target, &pResult->sig, forceList);
                 if (mixedResult)
                     pResult->sig.flags |= CORINFO_SIGFLAG_SOA_MIXED_RESULT;
                 if (mixedArgs)

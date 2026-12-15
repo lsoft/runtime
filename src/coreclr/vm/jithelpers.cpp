@@ -645,7 +645,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             COMPlusThrow(kPlatformNotSupportedException);
 
         const bool multicast = !COMDelegate::HasSingleTarget(delegate);
-        if (multicast && !individualDelegate && MetaSig(soaStatic).NumFixedArgs() > 2)
+        const bool listDeclaration = IsSoaRefArgumentList(soaStatic);
+        if (multicast && !individualDelegate && listDeclaration)
         {
             if (delegate->GetTarget() != objRef)
                 COMPlusThrow(kPlatformNotSupportedException);
@@ -753,7 +754,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
             MetaSig declaration(soaStatic);
             MetaSig actual(target);
-            const bool openList = openInstance && declaration.NumFixedArgs() > 2;
+            const bool openList = openInstance && listDeclaration;
             if (actual.NumFixedArgs() + openInstance != declaration.NumFixedArgs() + boundStatic ||
                 actual.GetRetTypeHandleThrowing() != declaration.GetRetTypeHandleThrowing())
                 COMPlusThrow(kPlatformNotSupportedException);
@@ -768,7 +769,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             {
                 actual.NextArg();
                 if (actual.GetLastTypeHandleThrowing() != TypeHandle(g_pObjectClass) ||
-                    declaration.NumFixedArgs() == 2)
+                    (!listDeclaration && declaration.NumFixedArgs() != 1))
                     COMPlusThrow(kPlatformNotSupportedException);
             }
             while (actual.NextArg() != ELEMENT_TYPE_END)
@@ -778,7 +779,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
                     COMPlusThrow(kPlatformNotSupportedException);
             }
 
-            const bool delegatePair = declaration.NumFixedArgs() == 2 &&
+            const bool delegatePair = !listDeclaration && declaration.NumFixedArgs() == 2 &&
                 (individualDelegate ? delegatePairLookup : MetaSig(declaredBridge).NumFixedArgs() >= 6);
             const bool mixedResult = delegatePair && declaration.GetRetTypeHandleThrowing().IsByRef();
             GCX_PREEMP();
@@ -814,7 +815,7 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
             {
                 // A general closed static target already has its bound object as the first
                 // physical argument. A short target places it in the delegate receiver slot.
-                const bool shortBoundStatic = boundStatic && declaration.NumFixedArgs() == 1;
+                const bool shortBoundStatic = boundStatic && !listDeclaration && declaration.NumFixedArgs() == 1;
                 const bool extraReceiver = (isStatic && !boundStatic) || openInstance || shortBoundStatic;
                 target = GetOrCreateSoaRefBridge(target, false, mixedResult, delegatePair, extraReceiver, shortBoundStatic);
             }

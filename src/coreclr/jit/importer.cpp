@@ -6948,8 +6948,23 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     impResolveToken(callCode + 1, &token, CORINFO_TOKENKIND_Method);
     if ((info.compCompHnd->getMethodAttribs(token.hMethod) & CORINFO_FLG_SOA_ROW_REF_ENTRY) == 0)
         return false;
+    // Reflection checks the returned byref for null and then boxes its value.
+    // The generated invocation stub passes ordinary byrefs to boxed arguments.
+    bool boxesRefResult = false;
+    const BYTE* next = callCode + 1 + sizeof(mdToken);
+    const BYTE* methodEnd = info.compCode + info.compILCodeSize;
+    if (arrayGetter && methodEnd - next >= 3 && next[0] == CEE_DUP && next[1] == CEE_BRTRUE_S && next[2] < 128)
+    {
+        const unsigned distance = next[2];
+        if (static_cast<size_t>(methodEnd - (next + 3)) >= distance + 1 + sizeof(mdToken) + 1)
+        {
+            const BYTE* target = next + 3 + distance;
+            boxesRefResult = target[0] == CEE_LDOBJ && target[1 + sizeof(mdToken)] == CEE_BOX;
+        }
+    }
     CORINFO_CALL_INFO bridge;
     const unsigned flags = CORINFO_CALLINFO_SECURITYCHECKS | CORINFO_CALLINFO_SOA_ROW_REF |
+                           (boxesRefResult ? CORINFO_CALLINFO_SOA_ARGUMENT_LIST : 0) |
                            (*callCode == CEE_CALLVIRT ? CORINFO_CALLINFO_CALLVIRT : 0);
     eeGetCallInfo(&token, nullptr, static_cast<CORINFO_CALLINFO_FLAGS>(flags), &bridge);
     if ((bridge.sig.callConv & CORINFO_CALLCONV_SOA_ARG_LIST) == 0 ||
@@ -6981,7 +6996,7 @@ bool Compiler::impConsumeSoaArgumentList(const BYTE* callCode, const BYTE* end, 
     {
         const StackEntry& entry = impStackTop(count - 1 - i);
         const SoaRefOperand* operand = entry.seTypeInfo.GetSoaRefOperand();
-        if (arrayGetter && slots[i].element != nullptr)
+        if (arrayGetter && !boxesRefResult && slots[i].element != nullptr)
             return false;
         if (operand != nullptr)
         {
@@ -12090,7 +12105,8 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                     eeGetCallInfo(&resolvedToken,
                                   (prefixFlags & PREFIX_CONSTRAINED) ? &constrainedResolvedToken : nullptr, flags,
                                   &callInfo);
-                    if (opcode == CEE_CALL && prefixFlags == 0 && callInfo.sig.retType == CORINFO_TYPE_BYREF &&
+                    if ((opcode == CEE_CALL || opcode == CEE_CALLVIRT) && prefixFlags == 0 &&
+                        callInfo.sig.retType == CORINFO_TYPE_BYREF &&
                         (callInfo.methodFlags & CORINFO_FLG_SOA_ROW_REF_ENTRY) != 0 &&
                         impConsumeSoaArgumentList(codeAddr - 1, codeEndp, true))
                         break;

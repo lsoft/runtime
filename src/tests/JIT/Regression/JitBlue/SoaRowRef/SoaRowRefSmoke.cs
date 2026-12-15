@@ -92,10 +92,13 @@ internal abstract class PolymorphicRowRef : IVirtualRowRef
     }
     public virtual void Touch(ref Ticket row) => Update(ref row);
     public virtual Ticket Snapshot(ref Ticket row) => Update(ref row);
+    public virtual ref Ticket SelectForReflection(ref Ticket row, Ticket[] rows) => ref rows[0];
 }
 
 internal sealed class AddingRowRef : PolymorphicRowRef
 {
+    public override ref Ticket SelectForReflection(ref Ticket row, Ticket[] rows) => ref rows[1];
+
     public override ref Ticket UpdateWithDelta(ref Ticket row, int delta)
     {
         row.Cost += delta * 2;
@@ -696,6 +699,11 @@ internal static class SoaRowRefSmoke
                     delegateSmall[0].Cost != 30 + (useRightArray ? 5 : 0) ||
                     delegateListHolder.Small.Cost != 30 + (useRightArray ? 0 : 5))
                     throw new Exception("Three-argument delegate lost a selected alias");
+                ShortListMutation shortList = SelectShortDelegateArgument;
+                CallShortListMulticast(shortList + shortList, delegateListRows, delegateSmall);
+                if (delegateListRows[0].Cost != initial.Cost + (useLeftArray ? 44 : 2) ||
+                    delegateSmall[0].Cost != 30 + (useRightArray ? 6 : 1))
+                    throw new Exception("Short multicast argument list lost its result alias");
             }
         }
 
@@ -2007,6 +2015,15 @@ internal static class SoaRowRefSmoke
         update.Invoke(null, byrefs);
         if (((Ticket)byrefs[0]).Cost != initial.Cost + 17 || rows[1].Cost != initial.Cost + 1)
             throw new Exception("Reflection did not copy the boxed ref argument back");
+        var rebind = typeof(SoaRowRefSmoke).GetMethod(nameof(RebindRow), flags)!;
+        var holder = new TicketHolder { Value = initial };
+        object[] rebindArgs = [initial, rows, holder, true];
+        if (!Matches((Ticket)rebind.Invoke(null, rebindArgs)!, rows[1]) ||
+            !Matches((Ticket)rebindArgs[0], initial))
+            throw new Exception("Reflection lost the rebound ref or changed boxed argument copy-back");
+        var virtualGetter = typeof(PolymorphicRowRef).GetMethod(nameof(PolymorphicRowRef.SelectForReflection))!;
+        if (!Matches((Ticket)virtualGetter.Invoke(new AddingRowRef(), [initial, rows])!, rows[1]))
+            throw new Exception("Reflection did not box a row from the resolved override");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2284,6 +2301,7 @@ internal static class SoaRowRefSmoke
     }
 
     private delegate ref SmallTicket ListMutation(ref Ticket row, long delta, ref SmallTicket small);
+    private delegate ref SmallTicket ShortListMutation(ref Ticket row, ref SmallTicket small);
 
     public static ref SmallTicket SelectBoundDelegateArgument(object state, ref Ticket row, long delta, ref SmallTicket small)
     {
@@ -2310,6 +2328,16 @@ internal static class SoaRowRefSmoke
 
     private static ref SmallTicket ThrowListMutation(ref Ticket row, long delta, ref SmallTicket small) =>
         throw new FormatException();
+
+    private static ref SmallTicket SelectShortDelegateArgument(ref Ticket row, ref SmallTicket small)
+    {
+        row.Cost++;
+        return ref small;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallShortListMulticast(ShortListMutation callback, Ticket[] rows, SmallTicket[] small) =>
+        callback(ref rows[0], ref small[0]).Cost++;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CallDelegateArgumentList(ListMutation callback, Ticket[] rows, SmallTicket[] small,

@@ -1468,6 +1468,7 @@ enum CORINFO_CALLINFO_FLAGS
     CORINFO_CALLINFO_SOA_ROW_REF     = 0x0040,   // request the opted-in method's specialized companion entry
     CORINFO_CALLINFO_SOA_MIXED_RESULT = 0x0080,  // companion entry can return an ordinary managed byref
     CORINFO_CALLINFO_SOA_MIXED_ARGS   = 0x0100,  // companion entry accepts both row representations
+    CORINFO_CALLINFO_SOA_ARGUMENT_LIST = 0x0200, // request the general companion signature
 };
 
 // Kept in sync with VirtualDispatchHelpers.SoaRowRefUncachedDelegate.
