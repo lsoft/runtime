@@ -667,6 +667,12 @@ internal static class SoaRowRefSmoke
                 return 65;
             if (UseConditionalRefLocal(conditional, holder, selectArray) != initial.Cost + 11)
                 return 68;
+            Ticket[] reassigned = [initial];
+            var reassignedHolder = new TicketHolder { Value = initial };
+            if (ReassignConditionalRefLocal(reassigned, reassignedHolder, selectArray) != initial.Cost * 2 + 1 ||
+                reassigned[0].Cost != initial.Cost + (selectArray ? 1 : 0) ||
+                reassignedHolder.Value.Cost != initial.Cost + (selectArray ? 0 : 1))
+                throw new Exception("Repeated conditional ref local lost its selected alias");
             try
             {
                 UseConditionalRef(conditional, holder, true, conditional.Length);
@@ -838,6 +844,24 @@ internal static class SoaRowRefSmoke
             ObserveFlow();
         }
         return row.Cost;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ReassignConditionalRefLocal(Ticket[] rows, TicketHolder holder, bool selectArray)
+    {
+        ref Ticket row = ref holder.Value;
+        long before = row.Cost;
+        row = ref (selectArray ? ref rows[0] : ref holder.Value);
+        try
+        {
+            row = ref (selectArray ? ref rows[rows.Length] : ref rows[~rows.Length]);
+        }
+        catch (IndexOutOfRangeException)
+        {
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            row.Cost++;
+        }
+        return before + row.Cost;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

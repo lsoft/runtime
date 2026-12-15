@@ -7493,6 +7493,35 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
         }
     } while (changed);
 
+    // Some producers are visible only after the importer builds the evaluation-stack
+    // merge, for example a conditional ref assignment. A previously imported use
+    // must already know the local's representation when there are several stores.
+    const bool canCarryRows = *hasSoaLdelema || (info.compFlags & CORINFO_FLG_SOA_ROW_REF_BRIDGE) != 0;
+    if (canCarryRows)
+    {
+        CORINFO_SIG_INFO& locals = info.compMethodInfo->locals;
+        CORINFO_ARG_LIST_HANDLE arg = locals.args;
+        for (unsigned local = 0; local < localCount; local++, arg = info.compCompHnd->getArgNext(arg))
+        {
+            SoaRefLocal& ref = refs[local];
+            const LclVarDsc* desc = lvaGetDesc(info.compArgsCount + local);
+            if (ref.storeCount < 2 || ref.addressTaken || !desc->TypeIs(TYP_BYREF) || desc->lvPinned ||
+                (!ref.hasOtherStore && ref.elementClass != nullptr))
+                continue;
+
+            CORINFO_CLASS_HANDLE byref = info.compCompHnd->getArgClass(&locals, arg);
+            CORINFO_CLASS_HANDLE element = nullptr;
+            if (byref != nullptr && info.compCompHnd->getChildType(byref, &element) == CORINFO_TYPE_VALUECLASS &&
+                (info.compCompHnd->getClassAttribs(element) & CORINFO_FLG_SOA_PROTOTYPE) != 0 &&
+                (ref.elementClass == nullptr || ref.elementClass == element))
+            {
+                ref.elementClass = element;
+                ref.hasOtherStore = false;
+                ref.hasOrdinaryStore = true;
+            }
+        }
+    }
+
     bool found = false;
     for (unsigned local = 0; local < localCount; local++)
     {
