@@ -541,6 +541,13 @@ internal static class SoaRowRefSmoke
             return 91;
         foreach (bool useArray in new[] { false, true })
         {
+            Ticket[] mixedGenericRows = [initial];
+            var mixedGenericHolder = new TicketHolder { Value = initial };
+            if (CallMixedFromSharedGeneric<string>(mixedGenericRows, mixedGenericHolder, useArray) != initial.Cost * 2 + 10 ||
+                CallMixedFromSharedGeneric<object>(mixedGenericRows, mixedGenericHolder, useArray) != initial.Cost * 2 + 33 ||
+                mixedGenericRows[0].Cost != initial.Cost + (useArray ? 20 : 0) ||
+                mixedGenericHolder.Value.Cost != initial.Cost + (useArray ? 0 : 20))
+                throw new Exception("Shared generic call lost its selected ref");
             Ticket[] orderedRows = [initial];
             var orderedHolder = new TicketHolder { Value = initial };
             if (CallWithLeadingValue(orderedRows, orderedHolder, useArray) != initial.Cost + 11 ||
@@ -1581,6 +1588,18 @@ internal static class SoaRowRefSmoke
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallFromSharedGeneric<T>(Ticket[] rows) where T : class =>
         UpdateSharedGeneric<T>(ref rows[0]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallMixedFromSharedGeneric<T>(Ticket[] rows, TicketHolder holder, bool useArray) where T : class
+    {
+        ref Ticket row = ref holder.Value;
+        if (useArray)
+            row = ref rows[0];
+        long value = UpdateSharedGeneric<T>(ref row);
+        ref Ticket selected = ref ForwardShared<T>(ref row);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        return value + ++selected.Cost;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallSharedRefResult<T>(Ticket[] rows) where T : class

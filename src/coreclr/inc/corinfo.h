@@ -1472,6 +1472,7 @@ enum CORINFO_CALLINFO_FLAGS
 // Kept in sync with VirtualDispatchHelpers.SoaRowRefUncachedDelegate.
 constexpr unsigned CORINFO_SOA_REF_UNCACHED_DELEGATE = 1;
 constexpr unsigned CORINFO_SOA_REF_SHARED_METHOD = 2;
+constexpr unsigned CORINFO_SOA_REF_SHARED_ORDINARY_METHOD = 3;
 
 enum CorInfoIsAccessAllowedResult
 {

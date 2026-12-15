@@ -61,6 +61,7 @@ internal static unsafe partial class VirtualDispatchHelpers
     // Keep in sync with CORINFO_SOA_REF_UNCACHED_DELEGATE. A delegate type
     // does not identify its bound target, so this lookup must bypass the cache.
     private const int SoaRowRefUncachedDelegate = 1;
+    private const int SoaRowRefSharedOrdinaryMethod = 3;
 
     private static nint[] ResolveSoaRowMulticastTargets(Delegate[] targets)
     {
@@ -128,7 +129,7 @@ internal static unsafe partial class VirtualDispatchHelpers
     [DebuggerHidden]
     private static IntPtr VirtualFunctionPointer(object obj, IntPtr classHandle, IntPtr methodHandle)
     {
-        if (classHandle == SoaRowRefUncachedDelegate)
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod)
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 
         if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj), classHandle, methodHandle), out IntPtr result))
@@ -144,7 +145,7 @@ internal static unsafe partial class VirtualDispatchHelpers
         IntPtr classHandle = virtualFunctionPointerArgs.classHnd;
         IntPtr methodHandle = virtualFunctionPointerArgs.methodHnd;
 
-        if (classHandle == SoaRowRefUncachedDelegate)
+        if (classHandle == SoaRowRefUncachedDelegate || classHandle == SoaRowRefSharedOrdinaryMethod)
             return ResolveVirtualFunctionPointer(ObjectHandleOnStack.Create(ref obj), classHandle, methodHandle);
 
         if (s_virtualFunctionPointerCache.TryGet(new VirtualResolutionData(RuntimeHelpers.GetMethodTable(obj), classHandle, methodHandle), out IntPtr result))

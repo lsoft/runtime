@@ -562,7 +562,8 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
     OBJECTREF objRef = obj.Get();
     GCPROTECT_BEGIN(objRef);
 
-    if (objRef == NULL)
+    const UINT_PTR lookupKind = reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr());
+    if (objRef == NULL && lookupKind != CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
         COMPlusThrow(kNullReferenceException);
 
     // This is the static method descriptor describing the call.
@@ -578,12 +579,12 @@ extern "C" PCODE QCALLTYPE ResolveVirtualFunctionPointer(QCall::ObjectHandleOnSt
 
     // A delegate's binding is not a property of its MethodTable. The managed
     // helper bypasses the type-based cache for the delegate sentinel.
-    if (reinterpret_cast<UINT_PTR>(TypeHandle::FromPtr(classHnd).AsPtr()) == CORINFO_SOA_REF_SHARED_METHOD)
+    if (lookupKind == CORINFO_SOA_REF_SHARED_METHOD || lookupKind == CORINFO_SOA_REF_SHARED_ORDINARY_METHOD)
     {
         if (pStaticMD == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
         GCX_PREEMP();
-        MethodDesc* target = GetOrCreateSoaRefBridge(pStaticMD);
+        MethodDesc* target = lookupKind == CORINFO_SOA_REF_SHARED_METHOD ? GetOrCreateSoaRefBridge(pStaticMD) : pStaticMD;
         if (target == nullptr)
             COMPlusThrow(kPlatformNotSupportedException);
         target->PrepareForUseAsACallTargetOfANativeImage();

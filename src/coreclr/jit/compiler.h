@@ -5882,7 +5882,8 @@ private:
                                         GenTree* value, var_types retType);
     SoaRefOperand impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, GenTreeCall* call, CORINFO_CLASS_HANDLE element,
                                      unsigned sourceArray, unsigned sourceRaw, const CORINFO_CALL_INFO* ordinary,
-                                     GenTree* ordinaryReceiver, GenTree* ordinaryValue);
+                                     GenTree* ordinaryReceiver, GenTree* ordinaryValue,
+                                     GenTreeCall* ordinaryEntry = nullptr);
     bool impConsumeSoaRefCall(const BYTE* call, const BYTE* end);
     void impAccessSoaRefField(const CORINFO_FIELD_INFO& field, GenTree* object, const StackEntry* value);
     bool impConsumeSharedSoaRefCall(const BYTE* call, const BYTE* end);

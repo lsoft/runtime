@@ -6727,7 +6727,8 @@ void Compiler::impRequireLogicalSoaRef(unsigned array)
 
 SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, GenTreeCall* call,
                                          CORINFO_CLASS_HANDLE element, unsigned sourceArray, unsigned sourceRaw,
-                                         const CORINFO_CALL_INFO* ordinary, GenTree* ordinaryReceiver, GenTree* ordinaryValue)
+                                         const CORINFO_CALL_INFO* ordinary, GenTree* ordinaryReceiver, GenTree* ordinaryValue,
+                                         GenTreeCall* ordinaryEntry)
 {
     const unsigned resultIndex = lvaGrabTemp(true DEBUGARG("SoA ref bridge result index"));
     impStoreToTemp(resultIndex, gtNewZeroConNode(TYP_I_IMPL), CHECK_SPILL_ALL);
@@ -6758,12 +6759,12 @@ SoaRefOperand Compiler::impFinishSoaRefCall(const CORINFO_CALL_INFO& bridge, Gen
 
     const unsigned resultArray = lvaGrabTemp(true DEBUGARG("SoA ref bridge result array"));
     unsigned resultRaw = BAD_VAR_NUM;
-    if (ordinary != nullptr)
+    if (ordinary != nullptr || ordinaryEntry != nullptr)
     {
         // Both entries write scratch results. A throwing call cannot change the caller's alias.
         impStoreToTemp(resultArray, gtNewNull(), CHECK_SPILL_ALL);
-        GenTreeCall* ordinaryCall = impBuildSoaOrdinaryCall(*ordinary, ordinaryReceiver, sourceRaw, ordinaryValue,
-                                                           TYP_BYREF);
+        GenTreeCall* ordinaryCall = ordinaryEntry != nullptr ? ordinaryEntry :
+            impBuildSoaOrdinaryCall(*ordinary, ordinaryReceiver, sourceRaw, ordinaryValue, TYP_BYREF);
         GenTree* ordinaryStore;
         if (rawSlot != BAD_VAR_NUM)
         {
@@ -7080,31 +7081,65 @@ bool Compiler::impConsumeSharedSoaRefCall(const BYTE* callCode, const BYTE* end)
 
     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA shared call operands"));
     impPopStack(1);
-    if (row->raw != BAD_VAR_NUM)
-        impRequireLogicalSoaRef(row->array);
-    GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
-        CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, gtNewLclvNode(row->array, TYP_REF), method,
-        gtNewIconNode(CORINFO_SOA_REF_SHARED_METHOD, TYP_I_IMPL));
-    const unsigned target = lvaGrabTemp(true DEBUGARG("SoA shared method target"));
-    impStoreToTemp(target, lookup, CHECK_SPILL_ALL);
+    const bool mixed = row->raw != BAD_VAR_NUM;
+    GenTree* ordinaryMethod = nullptr;
+    if (mixed)
+    {
+        const unsigned methodTemp = lvaGrabTemp(true DEBUGARG("Exact shared SoA target"));
+        impStoreToTemp(methodTemp, method, CHECK_SPILL_ALL);
+        method = gtNewLclvNode(methodTemp, TYP_I_IMPL);
+        ordinaryMethod = gtNewLclvNode(methodTemp, TYP_I_IMPL);
+    }
+    auto loadTarget = [&](GenTree* receiver, GenTree* descriptor, unsigned kind, bool defer) -> GenTree* {
+        GenTreeCall* lookup = gtNewVirtualFunctionLookupHelperCallNode(
+            CORINFO_HELP_VIRTUAL_FUNC_PTR, TYP_I_IMPL, receiver, descriptor, gtNewIconNode(kind, TYP_I_IMPL));
+        const unsigned temp = lvaGrabTemp(true DEBUGARG("Shared SoA call target"));
+        if (!defer)
+        {
+            impStoreToTemp(temp, lookup, CHECK_SPILL_ALL);
+            return gtNewLclvNode(temp, TYP_I_IMPL);
+        }
+        lvaGetDesc(temp)->lvType = TYP_I_IMPL;
+        return gtNewOperNode(GT_COMMA, TYP_I_IMPL, gtNewStoreLclVarNode(temp, lookup), gtNewLclvNode(temp, TYP_I_IMPL));
+    };
     const var_types type = returnsRef ? TYP_REF : JITtype2varType(ordinary.sig.retType);
-    GenTreeCall* call = gtNewIndCallNode(gtNewLclvNode(target, TYP_I_IMPL), type, impCurStmtDI);
+    GenTree* target = loadTarget(gtNewLclvNode(row->array, TYP_REF), method, CORINFO_SOA_REF_SHARED_METHOD, mixed);
+    GenTreeCall* call = gtNewIndCallNode(target, type, impCurStmtDI);
     call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->array, TYP_REF)));
     call->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->index, TYP_I_IMPL)));
+    GenTreeCall* ordinaryEntry = nullptr;
+    if (mixed)
+    {
+        GenTree* rawTarget = loadTarget(gtNewNull(), ordinaryMethod, CORINFO_SOA_REF_SHARED_ORDINARY_METHOD, true);
+        ordinaryEntry = gtNewIndCallNode(rawTarget, returnsRef ? TYP_BYREF : type, impCurStmtDI);
+        ordinaryEntry->gtArgs.PushBack(this, NewCallArg::Primitive(gtNewLclvNode(row->raw, TYP_BYREF)));
+    }
     if (returnsRef)
     {
         // The exact runtime entry uses the array/index return convention.
         CORINFO_CALL_INFO bridge{};
         bridge.sig.flags = CORINFO_SIGFLAG_SOA_REF_RESULT;
         auto* result = new (this, CMK_ImpStack) SoaRefOperand(impFinishSoaRefCall(
-            bridge, call, element, BAD_VAR_NUM, BAD_VAR_NUM, nullptr, nullptr, nullptr));
+            bridge, call, element, row->array, row->raw, nullptr, nullptr, nullptr, ordinaryEntry));
         impPushOnStack(gtNewMustThrowException(CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED, TYP_BYREF, nullptr),
                        typeInfo(result));
     }
-    else if (type == TYP_VOID)
-        impAppendTree(call, CHECK_SPILL_ALL, impCurStmtDI);
     else
-        impPushOnStack(call, makeTypeInfo(ordinary.sig.retType, ordinary.sig.retTypeClass));
+    {
+        GenTree* result = call;
+        if (mixed)
+        {
+            GenTree* isLogical = gtNewOperNode(GT_NE, TYP_INT, gtNewLclvNode(row->array, TYP_REF), gtNewNull());
+            GenTreeQmark* selected = gtNewQmarkNode(type, isLogical, gtNewColonNode(type, call, ordinaryEntry));
+            selected->SetEarlyExpandableQmark();
+            optMethodFlags |= OMF_HAS_EARLY_QMARKS;
+            result = selected;
+        }
+        if (type == TYP_VOID)
+            impAppendTree(result, CHECK_SPILL_ALL, impCurStmtDI);
+        else
+            impPushOnStack(result, makeTypeInfo(ordinary.sig.retType, ordinary.sig.retTypeClass));
+    }
     return true;
 }
 
