@@ -4642,7 +4642,7 @@ namespace System
             if (span.Length > 1)
             {
 #if CORECLR
-                ArraySortHelper<T>.SortStrided(span, ((IComparer<T>?)comparer ?? Comparer<T>.Default).Compare);
+                ArraySortHelper<T>.SortWithComparer(span, comparer);
 #else
                 if (typeof(TComparer).IsValueType)
                 {

@@ -2603,7 +2603,7 @@ namespace System
             if (array.Length > 1)
             {
 #if CORECLR
-                ArraySortHelper<T>.SortStrided(GetArraySortSpan(array, 0, array.Length), Comparer<T>.Default.Compare);
+                ArraySortHelper<T>.SortWithComparer(GetArraySortSpan(array, 0, array.Length), null);
 #else
                 var span = new Span<T>(ref MemoryMarshal.GetArrayDataReference(array), array.Length);
                 ArraySortHelper<T>.Default.Sort(span, null);
@@ -2656,7 +2656,7 @@ namespace System
             if (length > 1)
             {
 #if CORECLR
-                ArraySortHelper<T>.SortStrided(GetArraySortSpan(array, index, length), (comparer ?? Comparer<T>.Default).Compare);
+                ArraySortHelper<T>.SortWithComparer(GetArraySortSpan(array, index, length), comparer);
 #else
                 var span = new Span<T>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), index), length);
                 ArraySortHelper<T>.Default.Sort(span, comparer);

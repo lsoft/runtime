@@ -2336,6 +2336,8 @@ internal static class SoaRowRefSmoke
 
     private static void CheckSortOverloads()
     {
+        CheckPrimitiveSort();
+
         string[] covariant = ["c", "a", "b"];
         Array.Sort<object>(covariant);
         if (covariant[0] != "a" || covariant[1] != "b" || covariant[2] != "c")
@@ -2391,6 +2393,48 @@ internal static class SoaRowRefSmoke
     private sealed class BoxedTicketComparer : System.Collections.IComparer
     {
         public int Compare(object left, object right) => ((Ticket)left).Cost.CompareTo(((Ticket)right).Cost);
+    }
+
+    private static void CheckPrimitiveSort()
+    {
+        int[] ints = new int[66];
+        long[] longs = new long[66];
+        double[] doubles = new double[66];
+        for (int i = 0; i < ints.Length; i++)
+        {
+            ints[i] = (i * 37) % 17 - 8;
+            longs[i] = ints[i] * (1L << 33);
+            doubles[i] = i % 7 == 0 ? double.NaN : ints[i];
+        }
+        longs[1] = long.MaxValue;
+        longs[2] = long.MinValue;
+        doubles[1] = double.PositiveInfinity;
+        doubles[2] = double.NegativeInfinity;
+        doubles[3] = -0.0;
+        doubles[4] = +0.0;
+
+        CheckPrimitiveSort(ints);
+        CheckPrimitiveSort(longs);
+        CheckPrimitiveSort(doubles);
+    }
+
+    private static void CheckPrimitiveSort<T>(T[] input)
+    {
+        T[] expected = (T[])input.Clone();
+        T[] spanSorted = (T[])input.Clone();
+        T[] arraySorted = (T[])input.Clone();
+        var comparer = System.Collections.Generic.Comparer<T>.Default;
+        Array.Sort(expected, 1, expected.Length - 2,
+            System.Collections.Generic.Comparer<T>.Create(comparer.Compare));
+        spanSorted.AsSpan(1, input.Length - 2).Sort();
+        Array.Sort(arraySorted, 1, input.Length - 2);
+
+        for (int i = 0; i < input.Length; i++)
+        {
+            if (comparer.Compare(spanSorted[i], expected[i]) != 0 ||
+                comparer.Compare(arraySorted[i], expected[i]) != 0)
+                throw new Exception("Primitive sort did not preserve default ordering and subrange boundaries");
+        }
     }
 
     private static void CheckInPlaceSort(bool expectSoa)

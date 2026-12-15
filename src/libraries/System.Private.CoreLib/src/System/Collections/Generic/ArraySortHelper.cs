@@ -26,6 +26,18 @@ namespace System.Collections.Generic
             public T this[int index] { get => _rows[index]; set => _rows[index] = value; }
         }
 
+        private readonly ref struct ContiguousStorage(Span<T> rows) : IStorage<T>
+        {
+            private readonly ref T _first = ref MemoryMarshal.GetReference(rows);
+
+            // Built-in primitive ordering stops both partition scans at the sentinels.
+            public T this[int index]
+            {
+                get => Unsafe.Add(ref _first, index);
+                set => Unsafe.Add(ref _first, index) = value;
+            }
+        }
+
         private readonly ref struct PairedSpanStorage<TValue> :
             UnifiedArraySort<(T, TValue)>.IStorage<(T, TValue)>
         {
@@ -93,8 +105,71 @@ namespace System.Collections.Generic
                 (left, right) => comparer.Compare(left.Item1, right.Item1));
         }
 
+        private interface IRowComparison
+        {
+            bool IsPrimitiveComparison { get; }
+            bool LessThan(T left, T right);
+            bool GreaterThan(T left, T right);
+        }
+
+        private readonly struct DelegateComparison(Comparison<T> comparison) : IRowComparison
+        {
+            public bool IsPrimitiveComparison => false;
+            public bool LessThan(T left, T right) => comparison(left, right) < 0;
+            public bool GreaterThan(T left, T right) => comparison(left, right) > 0;
+        }
+
+        private readonly struct PrimitiveComparison : IRowComparison
+        {
+            public bool IsPrimitiveComparison => true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool LessThan(T left, T right)
+            {
+                if (typeof(T) == typeof(int))
+                    return (int)(object)left! < (int)(object)right!;
+                if (typeof(T) == typeof(long))
+                    return (long)(object)left! < (long)(object)right!;
+                Debug.Assert(typeof(T) == typeof(double));
+                return (double)(object)left! < (double)(object)right!;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool GreaterThan(T left, T right) => LessThan(right, left);
+        }
+
         internal static void Sort<TStorage>(TStorage rows, int length, Comparison<T> comparison)
+            where TStorage : IStorage<T>, allows ref struct =>
+            Sort(rows, length, new DelegateComparison(comparison), comparison);
+
+        internal static void SortPrimitives(Span<T> rows)
+        {
+            Debug.Assert(typeof(T) == typeof(int) || typeof(T) == typeof(long) || typeof(T) == typeof(double));
+            if (rows.Length < 2)
+                return;
+
+            // Sort the remaining doubles with ordered comparisons once all NaNs are at the front.
+            if (typeof(T) == typeof(double))
+            {
+                int firstNumber = 0;
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    T value = rows[i];
+                    if (double.IsNaN((double)(object)value!))
+                    {
+                        rows[i] = rows[firstNumber];
+                        rows[firstNumber++] = value;
+                    }
+                }
+                rows = rows.Slice(firstNumber);
+            }
+
+            Sort(new ContiguousStorage(rows), rows.Length, new PrimitiveComparison(), comparer: null);
+        }
+
+        private static void Sort<TStorage, TComparison>(TStorage rows, int length, TComparison comparison, object? comparer)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             if (length < 2)
                 return;
@@ -105,7 +180,7 @@ namespace System.Collections.Generic
             }
             catch (IndexOutOfRangeException)
             {
-                ThrowHelper.ThrowArgumentException_BadComparer(comparison);
+                ThrowHelper.ThrowArgumentException_BadComparer(comparer);
             }
             catch (Exception exception)
             {
@@ -114,8 +189,9 @@ namespace System.Collections.Generic
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void IntroSortStrided<TStorage>(TStorage keys, int first, int last, int depth, Comparison<T> compare)
+        private static void IntroSortStrided<TStorage, TComparison>(TStorage keys, int first, int last, int depth, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             while (last > first)
             {
@@ -145,8 +221,9 @@ namespace System.Collections.Generic
             }
         }
 
-        private static int PartitionStrided<TStorage>(TStorage keys, int first, int last, Comparison<T> compare)
+        private static int PartitionStrided<TStorage, TComparison>(TStorage keys, int first, int last, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             int middle = first + ((last - first) >> 1);
             SwapIfGreaterStrided(keys, first, middle, compare);
@@ -160,16 +237,16 @@ namespace System.Collections.Generic
             while (left < right)
             {
                 T leftKey;
-                while (compare(leftKey = keys[++left], pivot) < 0)
+                while (compare.LessThan(leftKey = keys[++left], pivot))
                 {
                     // Reject comparers that step past the sentinel of this partition.
-                    if (left == pivotIndex)
+                    if (!compare.IsPrimitiveComparison && left == pivotIndex)
                         throw new IndexOutOfRangeException();
                 }
                 T rightKey;
-                while (compare(pivot, rightKey = keys[--right]) < 0)
+                while (compare.LessThan(pivot, rightKey = keys[--right]))
                 {
-                    if (right == first)
+                    if (!compare.IsPrimitiveComparison && right == first)
                         throw new IndexOutOfRangeException();
                 }
                 if (left >= right)
@@ -185,45 +262,68 @@ namespace System.Collections.Generic
             return left;
         }
 
-        private static void SwapIfGreaterStrided<TStorage>(TStorage keys, int i, int j, Comparison<T> compare)
+        private static void SwapIfGreaterStrided<TStorage, TComparison>(TStorage keys, int i, int j, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             T a = keys[i], b = keys[j];
-            if (compare(a, b) > 0)
+            if (compare.GreaterThan(a, b))
             {
                 keys[i] = b;
                 keys[j] = a;
             }
         }
 
-        private static void InsertionSortStrided<TStorage>(TStorage keys, int first, int last, Comparison<T> compare)
+        private static void InsertionSortStrided<TStorage, TComparison>(TStorage keys, int first, int last, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             for (int i = first + 1; i <= last; i++)
             {
                 T key = keys[i];
                 int hole = i;
-                try
+                if (compare.IsPrimitiveComparison)
                 {
-                    while (hole > first)
+                    ShiftInsertion(keys, first, key, ref hole, compare);
+                }
+                else
+                {
+                    try
                     {
-                        T previous = keys[hole - 1];
-                        if (compare(key, previous) >= 0)
-                            break;
-                        keys[hole] = previous;
-                        hole--;
+                        ShiftInsertion(keys, first, key, ref hole, compare);
+                    }
+                    catch
+                    {
+                        // Keep the rows a permutation if a user comparison throws.
+                        if (hole != i)
+                            keys[hole] = key;
+                        throw;
                     }
                 }
-                finally
-                {
-                    if (hole != i)
-                        keys[hole] = key;
-                }
+
+                if (hole != i)
+                    keys[hole] = key;
             }
         }
 
-        private static void HeapSortStrided<TStorage>(TStorage keys, int first, int count, Comparison<T> compare)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ShiftInsertion<TStorage, TComparison>(TStorage keys, int first, T key, ref int hole, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
+        {
+            while (hole > first)
+            {
+                T previous = keys[hole - 1];
+                if (!compare.LessThan(key, previous))
+                    break;
+                keys[hole] = previous;
+                hole--;
+            }
+        }
+
+        private static void HeapSortStrided<TStorage, TComparison>(TStorage keys, int first, int count, TComparison compare)
+            where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             for (int root = count / 2 - 1; root >= 0; root--)
                 DownHeapStrided(keys, first, root, count, compare);
@@ -236,8 +336,9 @@ namespace System.Collections.Generic
             }
         }
 
-        private static void DownHeapStrided<TStorage>(TStorage keys, int first, int root, int count, Comparison<T> compare)
+        private static void DownHeapStrided<TStorage, TComparison>(TStorage keys, int first, int root, int count, TComparison compare)
             where TStorage : IStorage<T>, allows ref struct
+            where TComparison : struct, IRowComparison
         {
             int original = root;
             T value = keys[first + root];
@@ -250,13 +351,13 @@ namespace System.Collections.Generic
                     if (child + 1 < count)
                     {
                         T right = keys[first + child + 1];
-                        if (compare(childValue, right) < 0)
+                        if (compare.LessThan(childValue, right))
                         {
                             child++;
                             childValue = right;
                         }
                     }
-                    if (compare(value, childValue) >= 0)
+                    if (!compare.LessThan(value, childValue))
                         break;
                     keys[first + root] = childValue;
                     root = child;
@@ -280,7 +381,7 @@ namespace System.Collections.Generic
         public void Sort(Span<T> keys, IComparer<T>? comparer)
         {
 #if CORECLR
-            SortStrided(keys, (comparer ?? Comparer<T>.Default).Compare);
+            SortWithComparer(keys, comparer);
 #else
             // Add a try block here to detect IComparers (or their
             // underlying IComparables, etc) that are bogus.
@@ -340,6 +441,19 @@ namespace System.Collections.Generic
         }
 
 #if CORECLR
+        internal static void SortWithComparer(Span<T> span, IComparer<T>? comparer)
+        {
+            if ((typeof(T) == typeof(int) || typeof(T) == typeof(long) || typeof(T) == typeof(double)) &&
+                (comparer == null || comparer == Comparer<T>.Default))
+            {
+                UnifiedArraySort<T>.SortPrimitives(span);
+            }
+            else
+            {
+                SortStrided(span, (comparer ?? Comparer<T>.Default).Compare);
+            }
+        }
+
         internal static void SortStrided(Span<T> span, Comparison<T> comparison) =>
             UnifiedArraySort<T>.Sort(new UnifiedArraySort<T>.SpanStorage(span), span.Length, comparison);
 #endif
@@ -559,7 +673,7 @@ namespace System.Collections.Generic
         public void Sort(Span<T> keys, IComparer<T>? comparer)
         {
 #if CORECLR
-            ArraySortHelper<T>.SortStrided(keys, (comparer ?? Comparer<T>.Default).Compare);
+            ArraySortHelper<T>.SortWithComparer(keys, comparer);
 #else
             try
             {
