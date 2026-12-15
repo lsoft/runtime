@@ -7324,7 +7324,6 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
 
         const BYTE* code = info.compCode + block->bbCodeOffs;
         const BYTE* end  = info.compCode + block->bbCodeOffsEnd;
-        bool readonlyPrefix = false;
         CORINFO_CLASS_HANDLE candidate = nullptr;
         unsigned candidateSource = BAD_VAR_NUM;
         bool allowsMixedResult = false;
@@ -7397,7 +7396,7 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                     candidate = bridgeElement;
                     allowsMixedResult = (bridgeFlags & CORINFO_SIGFLAG_SOA_MIXED_ARGS) != 0;
                 }
-                if ((opcode == CEE_LDELEMA) && !readonlyPrefix)
+                if (opcode == CEE_LDELEMA)
                 {
                     unsigned followingSize = 0;
                     const unsigned dest = GetSoaRefLocalStore(code + size, end, &followingSize);
@@ -7443,7 +7442,6 @@ Compiler::SoaRefLocal* Compiler::impFindSoaRefLocals(bool* hasSoaLdelema)
                 }
                 code += size;
             }
-            readonlyPrefix = opcode == CEE_READONLY;
             earlierLoad = previousLoad;
             previousLoad = currentLoad;
         }
@@ -9551,7 +9549,10 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                         }
                     }
 
-                    if ((soaRefs != nullptr) && (prefixFlags == 0))
+                    // SoA rows are value types with an exact array element type.
+                    // readonly. therefore does not change how we capture the row.
+                    const bool canCaptureRow = (prefixFlags & ~PREFIX_READONLY) == 0;
+                    if ((soaRefs != nullptr) && canCaptureRow)
                     {
                         unsigned consumed = 0;
                         const unsigned local = GetSoaRefLocalStore(next, codeEndp, &consumed);
@@ -9693,7 +9694,7 @@ void Compiler::impImportBlockCode(BasicBlock* block, SoaRefLocal* soaRefs, bool 
                         return;
                     }
                     impSpillSideEffects(true, CHECK_SPILL_ALL DEBUGARG("SoA ldelema operands"));
-                    if ((prefixFlags == 0) && !opts.IsOSR())
+                    if (canCaptureRow && !opts.IsOSR())
                     {
                         GenTree* index = impPopStack().val;
                         GenTree* array = impPopStack().val;
