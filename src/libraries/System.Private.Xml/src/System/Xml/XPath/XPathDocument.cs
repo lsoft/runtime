@@ -23,8 +23,6 @@ namespace System.Xml.XPath
         private Dictionary<XPathNodeRef, XPathNodeRef>? _mapNmsp;
         private Dictionary<string, XPathNodeRef>? _idValueMap;
 
-        internal bool IsBuilt { get; set; }
-
         /// <summary>
         /// Flags that control Load behavior.
         /// </summary>

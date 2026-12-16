@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Buffers;
 using System.Diagnostics;
 using System.Xml.XPath;
 
@@ -522,10 +521,54 @@ namespace MS.Internal.Xml.Cache
         /// </summary>
         public static bool GetContentFollowing(ref XPathNode[] pageCurrent, ref int idxCurrent, XPathNode[]? pageEnd, int idxEnd, XPathNodeType typ)
         {
+            XPathNode[]? page = pageCurrent;
+            int idx = idxCurrent;
+            int mask = XPathNavigator.GetContentKindMask(typ);
             Debug.Assert(pageCurrent != null && idxCurrent != 0, "Cannot pass null argument(s)");
             Debug.Assert(typ != XPathNodeType.Text, "Text should be handled by GetTextFollowing in order to take into account collapsed text.");
-            Debug.Assert(pageCurrent[idxCurrent].NodeType != XPathNodeType.Attribute, "Current node should never be an attribute or namespace--caller should handle this case.");
-            return GetFollowingByKind(ref pageCurrent, ref idxCurrent, pageEnd, idxEnd, typ);
+            Debug.Assert(page[idx].NodeType != XPathNodeType.Attribute, "Current node should never be an attribute or namespace--caller should handle this case.");
+
+            // Since nodes are laid out in document order on pages, scan them sequentially
+            // rather than following sibling/child/parent links.
+            idx++;
+            do
+            {
+                if ((object)page == (object?)pageEnd && idx <= idxEnd)
+                {
+                    // Only scan to termination point
+                    while (idx != idxEnd)
+                    {
+                        if (((1 << (int)page[idx].NodeType) & mask) != 0)
+                            goto FoundNode;
+                        idx++;
+                    }
+                    break;
+                }
+                else
+                {
+                    // Scan all nodes in the page
+                    while (idx < page[0].PageInfo!.NodeCount)
+                    {
+                        if (((1 << (int)page[idx].NodeType) & mask) != 0)
+                            goto FoundNode;
+                        idx++;
+                    }
+                }
+
+                page = page[0].PageInfo!.NextPage;
+                idx = 1;
+            }
+            while (page != null);
+
+            return false;
+
+        FoundNode:
+            Debug.Assert(!page[idx].IsAttrNmsp, "GetContentFollowing should never return attributes or namespaces.");
+
+            // Found match
+            pageCurrent = page;
+            idxCurrent = idx;
+            return true;
         }
 
         /// <summary>
@@ -537,65 +580,39 @@ namespace MS.Internal.Xml.Cache
         /// </summary>
         public static bool GetTextFollowing(ref XPathNode[] pageCurrent, ref int idxCurrent, XPathNode[]? pageEnd, int idxEnd)
         {
-            Debug.Assert(pageCurrent != null && idxCurrent != 0, "Cannot pass null argument(s)");
-            Debug.Assert(!pageCurrent[idxCurrent].IsAttrNmsp, "Current node should never be an attribute or namespace--caller should handle this case.");
-            return GetFollowingByKind(ref pageCurrent, ref idxCurrent, pageEnd, idxEnd, XPathNodeType.Text);
-        }
-
-        private static bool GetFollowingByKind(ref XPathNode[] pageCurrent, ref int idxCurrent, XPathNode[]? pageEnd, int idxEnd, XPathNodeType type)
-        {
-            int mask = XPathNavigator.GetContentKindMask(type);
-            if (mask == 0)
-                return false;
-
             XPathNode[]? page = pageCurrent;
-            int idx = idxCurrent + 1;
-            bool includeCollapsedText = type == XPathNodeType.Text;
+            int idx = idxCurrent;
+            Debug.Assert(pageCurrent != null && idxCurrent != 0, "Cannot pass null argument(s)");
+            Debug.Assert(!page[idx].IsAttrNmsp, "Current node should never be an attribute or namespace--caller should handle this case.");
+
+            // Since nodes are laid out in document order on pages, scan them sequentially
+            // rather than following sibling/child/parent links.
+            idx++;
             do
             {
-                XPathNodePageInfo pageInfo = page[0].PageInfo!;
-                bool isEndPage = page == pageEnd && idx <= idxEnd;
-                int limit = isEndPage ? idxEnd : pageInfo.NodeCount;
-                // Nearby matches are common when enumerating a document. Avoid the column on those paths.
-                const int ScalarProbeLength = 8;
-                const int MinColumnScanLength = 256;
-                int scalarLimit = limit - idx >= MinColumnScanLength ? idx + ScalarProbeLength : limit;
-                for (; idx < scalarLimit; idx++)
+                if ((object)page == (object?)pageEnd && idx <= idxEnd)
                 {
-                    XPathNodeType nodeType = page[idx].NodeType;
-                    if (((1 << (int)nodeType) & mask) != 0 ||
-                        (includeCollapsedText && nodeType == XPathNodeType.Element && page[idx].HasCollapsedText))
-                        goto FoundNode;
-                }
-
-                if (idx < limit)
-                {
-                    if (page[1].Document.IsBuilt)
+                    // Only scan to termination point
+                    while (idx != idxEnd)
                     {
-                        int offset = FindFollowingKind(pageInfo.GetFollowingKinds(page).Slice(idx, limit - idx), type);
-                        if (offset >= 0)
-                        {
-                            idx += offset;
+                        if (page[idx].IsText || (page[idx].NodeType == XPathNodeType.Element && page[idx].HasCollapsedText))
                             goto FoundNode;
-                        }
+                        idx++;
                     }
-                    else
+                    break;
+                }
+                else
+                {
+                    // Scan all nodes in the page
+                    while (idx < page[0].PageInfo!.NodeCount)
                     {
-                        // An internal writer can expose a document before closing it.
-                        for (; idx < limit; idx++)
-                        {
-                            XPathNodeType nodeType = page[idx].NodeType;
-                            if (((1 << (int)nodeType) & mask) != 0 ||
-                                (includeCollapsedText && nodeType == XPathNodeType.Element && page[idx].HasCollapsedText))
-                                goto FoundNode;
-                        }
+                        if (page[idx].IsText || (page[idx].NodeType == XPathNodeType.Element && page[idx].HasCollapsedText))
+                            goto FoundNode;
+                        idx++;
                     }
                 }
 
-                if (isEndPage)
-                    break;
-
-                page = pageInfo.NextPage;
+                page = page[0].PageInfo!.NextPage;
                 idx = 1;
             }
             while (page != null);
@@ -603,28 +620,10 @@ namespace MS.Internal.Xml.Cache
             return false;
 
         FoundNode:
-            Debug.Assert(!page[idx].IsAttrNmsp);
+            // Found match
             pageCurrent = page;
             idxCurrent = idx;
             return true;
-        }
-
-        private static int FindFollowingKind(ReadOnlySpan<byte> kinds, XPathNodeType type) => type switch
-        {
-            XPathNodeType.Text => kinds.IndexOfAny(FollowingSearchValues.Text),
-            XPathNodeType.All => kinds.IndexOfAny(FollowingSearchValues.All),
-            XPathNodeType.Element => kinds.IndexOfAny((byte)XPathNodeType.Element, XPathNodePageInfo.ElementWithText),
-            _ => kinds.IndexOf((byte)type),
-        };
-
-        private static class FollowingSearchValues
-        {
-            internal static readonly SearchValues<byte> Text = SearchValues.Create((ReadOnlySpan<byte>)
-                [(byte)XPathNodeType.Text, (byte)XPathNodeType.SignificantWhitespace, (byte)XPathNodeType.Whitespace, XPathNodePageInfo.ElementWithText]);
-
-            internal static readonly SearchValues<byte> All = SearchValues.Create((ReadOnlySpan<byte>)
-                [(byte)XPathNodeType.Root, (byte)XPathNodeType.Element, (byte)XPathNodeType.Text, (byte)XPathNodeType.SignificantWhitespace,
-                (byte)XPathNodeType.Whitespace, (byte)XPathNodeType.ProcessingInstruction, (byte)XPathNodeType.Comment, XPathNodePageInfo.ElementWithText]);
         }
 
         /// <summary>

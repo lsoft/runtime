@@ -3,9 +3,6 @@
 
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-#if NET
-using System.Numerics;
-#endif
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -48,8 +45,6 @@ namespace System.Collections.Generic
         /// that can be filled in by subsequent additions. This is done to retain ordering.
         /// </remarks>
         private Entry[]? _entries;
-        /// <summary>Values in the same index order as <see cref="_entries"/>.</summary>
-        private TValue[]? _values;
         /// <summary>The number of items in the collection.</summary>
         private int _count;
         /// <summary>Version number used to invalidate an enumerator.</summary>
@@ -411,7 +406,7 @@ namespace System.Collections.Generic
                 {
                     case InsertionBehavior.OverwriteExisting:
                         Debug.Assert(index < 0, "Expected index to be unspecied when overwriting an existing key.");
-                        _values![i] = value;
+                        _entries[i].Value = value;
                         return true;
 
                     case InsertionBehavior.ThrowOnExisting:
@@ -450,10 +445,6 @@ namespace System.Collections.Generic
                 entries = _entries;
             }
 
-            TValue[] values = _values!;
-            if (index < _count)
-                Array.Copy(values, index, values, index + 1, _count - index);
-
             // The _entries array is ordered, so we need to insert the new entry at the specified index. That means
             // not only shifting up all elements at that index and higher, but also updating the buckets and chains
             // to record the newly updated indices.
@@ -467,7 +458,7 @@ namespace System.Collections.Generic
             ref Entry entry = ref entries[index];
             entry.HashCode = hashCode;
             entry.Key = key;
-            values[index] = value;
+            entry.Value = value;
             PushEntryIntoBucket(ref entry, index);
             _count++;
             _version++;
@@ -549,12 +540,6 @@ namespace System.Collections.Generic
                 {
                     Array.Clear(_entries, 0, _count);
                 }
-#if NET
-                if (RuntimeHelpers.IsReferenceOrContainsReferences<TValue>())
-#endif
-                {
-                    Array.Clear(_values!, 0, _count);
-                }
                 _count = 0;
                 _version++;
             }
@@ -569,49 +554,39 @@ namespace System.Collections.Generic
         /// <summary>Determines whether the <see cref="OrderedDictionary{TKey, TValue}"/> contains a specific value.</summary>
         /// <param name="value">The value to locate in the <see cref="OrderedDictionary{TKey, TValue}"/>. The value can be null for reference types.</param>
         /// <returns><see langword="true"/> if the <see cref="OrderedDictionary{TKey, TValue}"/> contains an element with the specified value; otherwise, <see langword="false"/>.</returns>
-        public bool ContainsValue(TValue value) => IndexOfValue(value) >= 0;
-
-        private int IndexOfValue(TValue value)
+        public bool ContainsValue(TValue value)
         {
-            TValue[]? values = _values;
-            if (values is null)
-                return -1;
-
             int count = _count;
-#if NET
-            if (typeof(TValue) == typeof(int) || typeof(TValue) == typeof(long))
-                return Array.IndexOf(values, value, 0, count);
 
-            if (Vector.IsHardwareAccelerated && (typeof(TValue) == typeof(float) || typeof(TValue) == typeof(double)))
+            Entry[]? entries = _entries;
+            if (entries is null)
             {
-                float single = typeof(TValue) == typeof(float) ? Unsafe.As<TValue, float>(ref value) : 0;
-                double dbl = typeof(TValue) == typeof(double) ? Unsafe.As<TValue, double>(ref value) : 0;
-                // A NaN needle matches every NaN encoding under the default comparer.
-                // Comparing each lane to itself identifies NaNs without relying on their payload bits.
-                bool searchNaN = float.IsNaN(single) || double.IsNaN(dbl);
-                Vector<TValue> needle = new Vector<TValue>(value);
-                int width = Vector<TValue>.Count;
-                int offset = 0;
-                for (; offset <= count - width; offset += width)
+                return false;
+            }
+
+            if (typeof(TValue).IsValueType)
+            {
+                for (int i = 0; i < count; i++)
                 {
-                    Vector<TValue> block = new Vector<TValue>(values, offset);
-                    Vector<TValue> equal = Vector.Equals(block, searchNaN ? block : needle);
-                    bool hasMatch = typeof(TValue) == typeof(float)
-                        ? searchNaN ? Vector.AsVectorInt32(equal) != Vector<int>.AllBitsSet : Vector.AsVectorInt32(equal) != Vector<int>.Zero
-                        : searchNaN ? Vector.AsVectorInt64(equal) != Vector<long>.AllBitsSet : Vector.AsVectorInt64(equal) != Vector<long>.Zero;
-                    if (hasMatch)
-                        return Array.IndexOf(values, value, offset, width);
+                    if (EqualityComparer<TValue>.Default.Equals(value, entries[i].Value))
+                    {
+                        return true;
+                    }
                 }
-                return Array.IndexOf(values, value, offset, count - offset);
             }
-#endif
-            EqualityComparer<TValue> comparer = EqualityComparer<TValue>.Default;
-            for (int i = 0; i < count; i++)
+            else
             {
-                if (comparer.Equals(value, values[i]))
-                    return i;
+                EqualityComparer<TValue> comparer = EqualityComparer<TValue>.Default;
+                for (int i = 0; i < count; i++)
+                {
+                    if (comparer.Equals(value, entries[i].Value))
+                    {
+                        return true;
+                    }
+                }
             }
-            return -1;
+
+            return false;
         }
 
         /// <summary>Gets the key/value pair at the specified index.</summary>
@@ -628,7 +603,7 @@ namespace System.Collections.Generic
             Debug.Assert(_entries is not null, "count must be positive, which means we must have entries");
 
             ref Entry e = ref _entries[index];
-            return new(e.Key, _values![index]);
+            return new(e.Key, e.Value);
         }
 
         /// <summary>Determines the index of a specific key in the <see cref="OrderedDictionary{TKey, TValue}"/>.</summary>
@@ -781,7 +756,7 @@ namespace System.Collections.Generic
                 // It exists. Remove it.
                 Debug.Assert(_entries is not null);
 
-                value = _values![index];
+                value = _entries[index].Value;
                 RemoveAt(index);
 
                 return true;
@@ -814,22 +789,12 @@ namespace System.Collections.Generic
                 UpdateBucketIndex(i, shiftAmount: -1);
             }
 
-            TValue[] values = _values!;
-            if (index + 1 < count)
-                Array.Copy(values, index + 1, values, index, count - index - 1);
-
             _count--;
 #if NET
             if (RuntimeHelpers.IsReferenceOrContainsReferences<Entry>())
 #endif
             {
                 entries[_count] = default;
-            }
-#if NET
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<TValue>())
-#endif
-            {
-                values[_count] = default!;
             }
             _version++;
         }
@@ -847,7 +812,7 @@ namespace System.Collections.Generic
 
             Debug.Assert(_entries is not null);
 
-            _values![index] = value;
+            _entries[index].Value = value;
         }
 
         /// <summary>Sets the key/value pair at the specified index.</summary>
@@ -874,7 +839,7 @@ namespace System.Collections.Generic
             {
                 if (EqualityComparer<TKey>.Default.Equals(key, e.Key))
                 {
-                    _values![index] = value;
+                    e.Value = value;
                     return;
                 }
             }
@@ -883,7 +848,7 @@ namespace System.Collections.Generic
                 Debug.Assert(_comparer is not null);
                 if (_comparer.Equals(key, e.Key))
                 {
-                    _values![index] = value;
+                    e.Value = value;
                     return;
                 }
             }
@@ -902,7 +867,7 @@ namespace System.Collections.Generic
             RemoveEntryFromBucket(index);
             e.HashCode = hashCode;
             e.Key = key;
-            _values![index] = value;
+            e.Value = value;
             PushEntryIntoBucket(ref e, index);
 
             _version++;
@@ -980,7 +945,7 @@ namespace System.Collections.Generic
             {
                 // It exists. Return its value.
                 Debug.Assert(_entries is not null);
-                value = _values![index];
+                value = _entries[index].Value;
                 return true;
             }
 
@@ -1127,11 +1092,10 @@ namespace System.Collections.Generic
             Debug.Assert(!forceNewHashCodes || !typeof(TKey).IsValueType, "Value types never rehash.");
             Debug.Assert(newSize >= _count, "The requested size must accommodate all of the current elements.");
 
-            // Create the new arrays. We allocate all three before publishing any of them; in case one of the allocation fails,
+            // Create the new arrays. We allocate both prior to storing either; in case one of the allocation fails,
             // we want to avoid corrupting the data structure.
             int[] newBuckets = new int[newSize];
             Entry[] newEntries = new Entry[newSize];
-            TValue[] newValues = new TValue[newSize];
             if (IntPtr.Size == 8)
             {
                 // Any time the capacity changes, that impacts the divisor of modulo operations,
@@ -1144,7 +1108,6 @@ namespace System.Collections.Generic
             if (_entries is not null)
             {
                 Array.Copy(_entries, newEntries, count);
-                Array.Copy(_values!, newValues, count);
             }
 
 #if SYSTEM_COLLECTIONS
@@ -1176,7 +1139,6 @@ namespace System.Collections.Generic
             }
 
             _entries = newEntries;
-            _values = newValues;
         }
 
         /// <summary>Gets the bucket assigned to the specified hash code.</summary>
@@ -1224,7 +1186,7 @@ namespace System.Collections.Generic
             if (index >= 0)
             {
                 Debug.Assert(_entries is not null);
-                if (EqualityComparer<TValue>.Default.Equals(item.Value, _values![index]))
+                if (EqualityComparer<TValue>.Default.Equals(item.Value, _entries[index].Value))
                 {
                     return index;
                 }
@@ -1262,7 +1224,7 @@ namespace System.Collections.Generic
             for (int i = 0; i < _count; i++)
             {
                 ref Entry entry = ref _entries![i];
-                array[arrayIndex++] = new(entry.Key, _values![i]);
+                array[arrayIndex++] = new(entry.Key, entry.Value);
             }
         }
 
@@ -1421,7 +1383,7 @@ namespace System.Collections.Generic
             }
         }
 
-        /// <summary>Stores a key and its hash-chain metadata.</summary>
+        /// <summary>Represents a key/value pair in the dictionary.</summary>
         private struct Entry
         {
             /// <summary>The index of the next entry in the chain, or -1 if this is the last entry in the chain.</summary>
@@ -1430,6 +1392,8 @@ namespace System.Collections.Generic
             public uint HashCode;
             /// <summary>The key.</summary>
             public TKey Key;
+            /// <summary>The value associated with <see cref="Key"/>.</summary>
+            public TValue Value;
         }
 
         /// <summary>Enumerates the elements of a <see cref="OrderedDictionary{TKey, TValue}"/>.</summary>
@@ -1484,7 +1448,7 @@ namespace System.Collections.Generic
                 {
                     Debug.Assert(dictionary._entries is not null);
                     ref Entry entry = ref dictionary._entries[_index];
-                    Current = new KeyValuePair<TKey, TValue>(entry.Key, dictionary._values![_index]);
+                    Current = new KeyValuePair<TKey, TValue>(entry.Key, entry.Value);
                     _index++;
                     return true;
                 }
@@ -1747,11 +1711,11 @@ namespace System.Collections.Generic
                     throw new ArgumentException(SR.Arg_ArrayPlusOffTooSmall, nameof(array));
                 }
 
-                TValue[]? values = dictionary._values;
+                Entry[]? entries = dictionary._entries;
                 for (int i = 0; i < count; i++)
                 {
-                    Debug.Assert(values is not null);
-                    array[arrayIndex++] = values[i];
+                    Debug.Assert(entries is not null);
+                    array[arrayIndex++] = entries[i].Value;
                 }
             }
 
@@ -1788,7 +1752,23 @@ namespace System.Collections.Generic
             IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<TValue>)this).GetEnumerator();
 
             /// <inheritdoc/>
-            int IList<TValue>.IndexOf(TValue item) => _dictionary.IndexOfValue(item);
+            int IList<TValue>.IndexOf(TValue item)
+            {
+                Entry[]? entries = _dictionary._entries;
+                if (entries is not null)
+                {
+                    int count = _dictionary._count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (EqualityComparer<TValue>.Default.Equals(item, entries[i].Value))
+                        {
+                            return i;
+                        }
+                    }
+                }
+
+                return -1;
+            }
 
             /// <inheritdoc/>
             void ICollection<TValue>.Add(TValue item) => throw new NotSupportedException();
@@ -1818,9 +1798,37 @@ namespace System.Collections.Generic
                     value is TValue tvalue && _dictionary.ContainsValue(tvalue);
 
             /// <inheritdoc/>
-            int IList.IndexOf(object? value) =>
-                value is null && default(TValue) is null ? _dictionary.IndexOfValue(default!) :
-                value is TValue tvalue ? _dictionary.IndexOfValue(tvalue) : -1;
+            int IList.IndexOf(object? value)
+            {
+                Entry[]? entries = _dictionary._entries;
+                if (entries is not null)
+                {
+                    int count = _dictionary._count;
+
+                    if (value is null && default(TValue) is null)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (entries[i].Value is null)
+                            {
+                                return i;
+                            }
+                        }
+                    }
+                    else if (value is TValue tvalue)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (EqualityComparer<TValue>.Default.Equals(tvalue, entries[i].Value))
+                            {
+                                return i;
+                            }
+                        }
+                    }
+                }
+
+                return -1;
+            }
 
             /// <inheritdoc/>
             void IList.Insert(int index, object? value) => throw new NotSupportedException();

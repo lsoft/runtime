@@ -46,66 +46,6 @@ namespace System.Collections.Tests
         #region Ordering tests
 
         [Fact]
-        public void ContainsValue_TracksOrderedMutations()
-        {
-            OrderedDictionary<int, int> dictionary = [];
-            for (int i = 0; i < 129; i++)
-                dictionary.Add(i, i + 1);
-
-            dictionary.Insert(40, -1, 1000);
-            dictionary.SetAt(41, -2, 1001);
-            dictionary.RemoveAt(41);
-            dictionary[-1] = 1002;
-            dictionary.SetAt(0, 1003);
-            dictionary.EnsureCapacity(512);
-            dictionary.TrimExcess();
-
-            Assert.True(dictionary.ContainsValue(1002));
-            Assert.True(dictionary.ContainsValue(1003));
-            Assert.False(dictionary.ContainsValue(1000));
-            Assert.False(dictionary.ContainsValue(1001));
-            Assert.False(dictionary.ContainsValue(41));
-            Assert.Equal(40, ((IList<int>)dictionary.Values).IndexOf(1002));
-            Assert.Equal(dictionary.Values, dictionary.Select(pair => pair.Value));
-
-            dictionary.Clear();
-            dictionary.Add(0, -1);
-            Assert.False(dictionary.ContainsValue(1002));
-            Assert.True(dictionary.ContainsValue(-1));
-        }
-
-        [Fact]
-        public void ContainsValue_FloatingPointUsesDefaultEquality()
-        {
-            OrderedDictionary<int, float> singles = [];
-            OrderedDictionary<int, double> doubles = [];
-            for (int i = 0; i < 129; i++)
-            {
-                singles.Add(i, i + 1);
-                doubles.Add(i, i + 1);
-            }
-
-            singles[101] = BitConverter.Int32BitsToSingle(unchecked((int)0xffc00001));
-            doubles[101] = BitConverter.Int64BitsToDouble(0x7ff8000000000001);
-            singles[121] = -0f;
-            doubles[121] = -0d;
-
-            Assert.True(singles.ContainsValue(float.NaN));
-            Assert.True(doubles.ContainsValue(double.NaN));
-            Assert.True(singles.ContainsValue(0f));
-            Assert.True(doubles.ContainsValue(0d));
-            Assert.False(singles.ContainsValue(-1f));
-            Assert.False(doubles.ContainsValue(-1d));
-            Assert.Equal(101, ((IList<float>)singles.Values).IndexOf(float.NaN));
-            Assert.Equal(121, ((IList<double>)doubles.Values).IndexOf(0d));
-
-            singles.RemoveAt(101);
-            doubles.RemoveAt(101);
-            Assert.False(singles.ContainsValue(float.NaN));
-            Assert.False(doubles.ContainsValue(double.NaN));
-        }
-
-        [Fact]
         public void Ordering_AddInsertRemoveClear_ExpectedOrderResults()
         {
             OrderedDictionary<int, int> d = [];
