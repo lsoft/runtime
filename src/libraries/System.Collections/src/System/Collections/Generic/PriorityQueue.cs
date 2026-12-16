@@ -1085,8 +1085,9 @@ namespace System.Collections.Generic
             {
                 if (split)
                 {
-                    Elements = capacity == 0 ? Array.Empty<TElement>() : new TElement[capacity];
-                    Priorities = capacity == 0 ? Array.Empty<TPriority>() : new TPriority[capacity];
+                    Debug.Assert(capacity >= PriorityColumnMinCapacity);
+                    Elements = new TElement[capacity];
+                    Priorities = new TPriority[capacity];
                 }
                 else
                 {
@@ -1168,8 +1169,11 @@ namespace System.Collections.Generic
                 }
                 else
                 {
-                    var items = new (TElement, TPriority)[count];
-                    collection.CopyTo(items, 0);
+                    if (collection is not (TElement, TPriority)[] items)
+                    {
+                        items = new (TElement, TPriority)[count];
+                        collection.CopyTo(items, 0);
+                    }
                     for (int i = 0; i < count; i++)
                         (Elements![i], Priorities![i]) = items[i];
                 }
@@ -1180,6 +1184,12 @@ namespace System.Collections.Generic
                 if (_rows is { } rows)
                 {
                     Array.Copy(rows, 0, array, index, count);
+                }
+                else if (array is (TElement, TPriority)[] destination &&
+                         (uint)index <= (uint)destination.Length && count <= destination.Length - index)
+                {
+                    for (int i = 0; i < count; i++)
+                        destination[index + i] = (Elements![i], Priorities![i]);
                 }
                 else
                 {
