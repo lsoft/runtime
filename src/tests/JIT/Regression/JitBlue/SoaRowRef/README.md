@@ -101,7 +101,7 @@ Compile `SoaPriorityQueueBench.cs` with `/optimize+ /nostdlib+` and reference `S
 
 The matrix uses 16 through 262,144 elements with numeric elements, reference objects and a 64-byte structure. It includes `int` and `long` priorities and a `double` priority control. Output is CSV with median nanoseconds for a full enqueue/dequeue cycle with reserved capacity, a cycle including growth from an empty queue, and an unsuccessful `Remove` on a full queue. Input generation and correctness checks run outside the timed samples.
 
-Append `crossover` to sample the enqueue/dequeue cases at sizes 16 and 64 and in steps of 128 from 128 to 4,224. This compares queues that use a single layout throughout their lifetime. It does not include the cost of changing the layout of a live queue.
+Append `crossover` to sample the enqueue/dequeue cases at sizes 16 and 64 and in steps of 128 from 128 to 4,224. Use the reserved-capacity case to compare a fixed layout at each size. The growing case also measures any layout transition caused by capacity growth.
 
 Compile `SoaLinq.cs` separately with `/optimize+ /nostdlib+` and references from the experimental Core_Root to `System.Private.CoreLib.dll`, `System.Runtime.dll`, `System.Console.dll`, `System.Collections.dll` and `System.Linq.dll`. Run it through that Core_Root's `corerun.exe` with `DOTNET_ReadyToRun=0`. Set `DOTNET_ExperimentalSoa=1` and run without arguments to check the split layouts. With `DOTNET_ExperimentalSoa=0`, pass `expect-aos` to check fallback behavior. Repeat with tiered compilation enabled and disabled.
 
