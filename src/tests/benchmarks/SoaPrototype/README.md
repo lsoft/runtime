@@ -1,6 +1,6 @@
 # SoA prototype benchmarks
 
-These BenchmarkDotNet tests compare a CoreCLR build from `main` with a build from the prototype branch. Prepare a separate Windows x64 Core_Root for each build. Each root needs its matching VM, JIT, CoreLib, and libraries, including System.Linq and System.Collections.
+These BenchmarkDotNet tests compare a Windows x64 CoreCLR build from `main` with a build from the prototype branch. Prepare one Core_Root for each build with its matching VM, JIT, CoreLib, LINQ, and System.Collections.
 
 Build the benchmark from a directory outside the runtime checkout so the installed SDK can target .NET 10. Pass the project path explicitly.
 
@@ -8,19 +8,22 @@ Build the benchmark from a directory outside the runtime checkout so the install
 dotnet build <project-path> -c Release -p:ImportDirectoryBuildProps=false -p:ImportDirectoryBuildTargets=false
 ```
 
-Run each configuration in a fresh `corerun` process. The in-process BenchmarkDotNet toolchain measures the selected CoreCLR directly. Use the same benchmark binaries, P-core mask, and runtime settings for every run. The runner applies and verifies its affinity before benchmarking.
+Run each configuration in a fresh `corerun` process. The in-process BenchmarkDotNet toolchain measures the selected CoreCLR directly. Use the same benchmark assembly, P-core mask, and runtime settings for each run. The runner applies and verifies affinity before benchmarking.
 
 ```powershell
 $env:DOTNET_ReadyToRun = '0'
 $env:DOTNET_TieredCompilation = '0'
 $env:DOTNET_ExperimentalSoa = '0'
 & <main-core-root>/corerun.exe <benchmark-dll> <P-core-mask-hex> main-aos --filter '*'
-& <prototype-core-root>/corerun.exe <benchmark-dll> <P-core-mask-hex> pr-aos --filter '*'
 
 $env:DOTNET_ExperimentalSoa = '1'
-& <prototype-core-root>/corerun.exe <benchmark-dll> <P-core-mask-hex> pr-soa --filter '*'
+foreach ($mode in 'pr-aos', 'pr-soa1', 'pr-soa2', 'pr-soa3') {
+    & <prototype-core-root>/corerun.exe <benchmark-dll> <P-core-mask-hex> $mode --filter '*'
+}
 ```
 
 If the Core_Root contains a different version of Roslyn, copy the benchmark output's `Microsoft.CodeAnalysis.dll` and `Microsoft.CodeAnalysis.CSharp.dll` into the two test roots so BenchmarkDotNet loads the versions it was compiled against.
 
-`OrdinaryCode` uses only unmarked primitive arrays. `ColumnOperations` uses 262,144 identical tickets in all three configurations and verifies the expected field stride before timing. A binary-search operation is a batch of 512 deterministic queries with equal counts of hits and misses. `QueueOperations` measures adding and removing 8,192 items with predetermined priorities. Data preparation is outside the measured methods. These tests cover selected steady-state operations with tiering disabled.
+`main-aos` and `pr-aos` use the same unmarked ticket type. The three SoA modes use types with one, two, and three marked fields. All modes populate 262,144 tickets with the same data and verify the expected array layout and binary search results before timing. The one-column ticket marks only Distance. The two-column ticket also marks Cost, and the three-column ticket adds Station. The Cost lookup can use the specialized decimal-column search only when Cost is marked.
+
+`OrdinaryCode` runs on both AoS configurations and covers unmarked arrays, spans, lists, and ref locals. Each binary-search benchmark measures a batch of 512 queries. The ticket batch uses equal counts of hits and misses. `QueueOperations` measures a batch of 8,192 items with predetermined priorities. It runs in both AoS configurations and uses the independent split-storage switch in the final SoA process. These tests measure selected steady-state operations with tiering off.
